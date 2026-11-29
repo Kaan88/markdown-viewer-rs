@@ -99,6 +99,10 @@ pub struct Session {
     /// Load remote (`http`/`https`) images in every document without asking. Off by default: a
     /// document then shows a bar offering to load its own.
     pub remote_images: bool,
+    /// Let a document's images come from this computer and the local network (toolkit R3 refuses
+    /// them otherwise). Off by default (owner, 2026-11-30); a document's own permission to load
+    /// remote images still applies on top.
+    pub local_images: bool,
     /// The reader's choice of page width, for every document.
     pub page_width: PageWidth,
     /// Tick task boxes in any file without asking first. Off by default: the first tick in a
@@ -190,6 +194,7 @@ impl Default for Session {
             geometry: String::new(),
             layout: String::new(),
             remote_images: false,
+            local_images: false,
             page_width: PageWidth::default(),
             edit_tasks: false,
             library_ok: false,
@@ -247,6 +252,7 @@ impl Session {
                 "geometry" => s.geometry = unescape(value),
                 "layout" => s.layout = unescape(value),
                 "remote_images" => s.remote_images = value.trim() == "1",
+                "local_images" => s.local_images = value.trim() == "1",
                 "page_width" => s.page_width = PageWidth::from_name(value).unwrap_or_default(),
                 "edit_tasks" => s.edit_tasks = value.trim() == "1",
                 "library_ok" => s.library_ok = value.trim() == "1",
@@ -319,6 +325,10 @@ impl Session {
         line("geometry", &escape(&self.geometry));
         line("layout", &escape(&self.layout));
         line("remote_images", if self.remote_images { "1" } else { "0" });
+        // Only once turned on, so a session that never chose is the file it always was.
+        if self.local_images {
+            line("local_images", "1");
+        }
         line("page_width", self.page_width.name());
         line("edit_tasks", if self.edit_tasks { "1" } else { "0" });
         // Only once said, so a session that never chose is the file it always was.

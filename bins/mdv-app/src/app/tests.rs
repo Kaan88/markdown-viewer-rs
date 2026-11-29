@@ -1175,6 +1175,11 @@ fn settings_open_with_ctrl_comma_and_the_form_applies_each_change_at_once() {
     assert_eq!(a.ws.theme_choice(), ThemeChoice::Light);
     a.apply_setting(s::REMOTE_IMAGES, Value::Bool(true));
     assert!(a.ws.remote_always());
+    assert!(!a.ws.local_images(), "off until the reader turns it on");
+    a.apply_setting(s::LOCAL_IMAGES, Value::Bool(true));
+    assert!(a.ws.local_images());
+    a.apply_setting(s::LOCAL_IMAGES, Value::Bool(false));
+    assert!(!a.ws.local_images());
     a.apply_setting(s::TICK_BOXES, Value::Bool(true));
     assert!(a.ws.edit_always());
     a.apply_setting(s::ANIMATIONS, Value::Bool(false));
@@ -1250,6 +1255,7 @@ fn every_settings_page_fits_at_the_default_and_the_minimum_at_every_scale() {
         s::TEXT_SIZE,
         s::THEME,
         s::REMOTE_IMAGES,
+        s::LOCAL_IMAGES,
         s::TICK_BOXES,
         s::ANIMATIONS,
         s::CHECK_AT_LAUNCH,
