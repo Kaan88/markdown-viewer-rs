@@ -31,6 +31,11 @@ use mdshared_ui::{gfx, menu, textfield, theme};
 mod test_engine;
 
 fn main() {
+    // A release build reads MDV_ENGINE only after this: mdedit starts `--preview-server` with it set.
+    mdview_render::allow_engine_env();
+    // docs/UPDATE.md tells how to try a release by pointing a build at its manifest with
+    // MDVIEW_UPDATE_MANIFEST; a release build reads it only after this (toolkit addac76).
+    mdshared_app::updater::allow_manifest_env();
     // mdedit's preview pane: the page drawn for another window, over standard input and output.
     // Before anything else, so no window, single-instance hand-over or session is touched.
     if std::env::args_os()
