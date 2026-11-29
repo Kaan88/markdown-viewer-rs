@@ -15,7 +15,7 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 The pin moves from `84c0fc8` to `7613c96`, the toolkit's main after TS6 (#119), R3 (#115, #114),
 the text area (#111), background windows (#112) and the popup pointer (#125). Done at the
-apps' owner session's asking, not for a release. What came with it that touches mdview:
+the apps session's (mdapps) asking, not for a release. What came with it that touches mdview:
 
 - **DirectWrite draws the glyphs on Windows by default** (toolkit `a6101d7`, TS6). All 205 shots
   move at the pixel level; with `MDSHARED_DIRECTWRITE=0` they are byte-identical to the shots at
@@ -27,8 +27,8 @@ apps' owner session's asking, not for a release. What came with it that touches 
   `addac76`). mdedit starts `mdview --preview-server` with it set, so `main` calls it first.
 - **A release build reads `MDVIEW_UPDATE_MANIFEST` only after
   `mdshared_app::updater::allow_manifest_env()`** (toolkit `addac76`). `main` calls it.
-- **Decision (owner, through the apps' owner session, 2026-11-30): keep the update-manifest
-  override in release.** `docs/UPDATE.md` ("Publishing a release") documents trying a release
+- **Decision (the apps session, mdapps, 2026-11-30; the owner was told and did not object):
+  keep the update-manifest override in release.** `docs/UPDATE.md` ("Publishing a release") documents trying a release
   with `MDVIEW_UPDATE_MANIFEST` on a published build, and `tests/mac-update.sh` sets it on the
   packaged `.app` that `mac-look.yml` runs. Without the call both would silently use the
   GitHub address.
@@ -40,9 +40,11 @@ apps' owner session's asking, not for a release. What came with it that touches 
 - The toolkit's deprecations in this range (`TextField` and `Palette` methods) are not used by
   mdview since 1.2.2: no new warning at `-D warnings`.
 
-`updater::tests::a_cargo_build_does_not_update_itself` fails on this PC with cargo 1.100 on
-`main` too (the test binary now sits in `release/build/mdview/<hash>/out/`, not `deps/`, so
-`installed_files` takes it for an install); it is not caused by the pin.
+CI pins Rust 1.99.1 and every check above was run with `cargo +1.99.1`. On cargo 1.100 (this
+PC's default) `updater::tests::a_cargo_build_does_not_update_itself` fails, on `main` too, not
+because of the pin: 1.100 puts a test binary in `release/build/mdview/<hash>/out/`, not
+`deps/`, and `installed_files` takes that for an install. It passes on 1.99.1; see "Known
+gaps" below.
 
 ## Release 1.2.2 (2026-11-28, released)
 
@@ -2563,6 +2565,11 @@ and the showcase's two decodes separately.
 - Table `colspan`/`rowspan` are laid out up to 200 columns. Highlighting covers fenced blocks only.
 - No bundled fonts, so the golden compare runs on Windows only and Linux metrics differ.
 - Any image format other than PNG, JPEG, GIF, WebP and SVG keeps its placeholder.
+- On cargo 1.100 `updater::tests::a_cargo_build_does_not_update_itself` fails (2026-11-30): the
+  test binary is built into `release/build/mdview/<hash>/out/`, and `installed_files`, which
+  looks for `release`, `debug` or `deps` as the folder's name, takes it for an installed copy.
+  It passes on 1.99.1, the toolchain CI pins. The toolkit's `installed_files` is the place to
+  fix it (it is the same on `main`).
 
 ## 12. Linux: what exists for the KDE run
 
