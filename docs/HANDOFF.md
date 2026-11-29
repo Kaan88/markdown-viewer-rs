@@ -11,20 +11,20 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
-## Images from this PC or the local network: a setting (2026-11-30, branch `feat/local-network-images`, not released)
+## Images from this PC or the local network: a setting (2026-11-30, #13, label in #14, not released)
 
 **Decision (the owner, through the apps session, 2026-11-30): "Allow, behind a setting."** The
 toolkit's R3 rule in `mdshared-fetch` (`7d429d1`, in the pin `7613c96`) refuses a document's image
 on this machine, on the local network or at another private address, unless the app calls
 `Fetcher::allow_private_addresses(true)`. mdview does that only when the reader turns on
-Settings > Reading > "Load images from this PC or local network" (`Session::local_images`, saved
+Settings > Reading > "Load local network images" (`Session::local_images`, saved
 as `local_images=1` only once on; off by default). It adds to a document's own permission and
 never replaces it: a document whose remote images are not allowed (the bar, or "Always load
 remote images") still loads nothing. Turning it on calls `retry_failed()` and asks again for the
 remote images of the documents that may load them; turning it off refuses later downloads and
-leaves the images already shown. The row's label is shorter than the owner's wording ("Load images
-from this computer and the local network") because that one needs 326 px of the 279 the
-smallest window gives the label; a help line has no room there either. `Workspace::set_local_images`
+leaves the images already shown. The label is the owner's pick (2026-11-30) among short ones: "Load images
+from this computer and the local network" needs 326 px of the 279 the smallest window gives a
+label, and a help line has no room there either. `Workspace::set_local_images`
 is the one setter; the workspace's tests no longer switch the rule off for every fetcher: the
 remote-bar test turns the setting on, and `a_loopback_image_waits_for_the_setting_and_for_the_documents_permission`
 shows the 127.0.0.1 image refused with it off and loaded with it on.

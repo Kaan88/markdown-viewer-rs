@@ -162,7 +162,7 @@ pub fn pages(ws: &Workspace, corners: bool, offer_default: bool) -> Vec<Page> {
         )),
         Item::new(Row::toggle(
             LOCAL_IMAGES,
-            "Load images from this PC or local network",
+            "Load local network images",
             ws.local_images(),
         )),
         Item::new(Row::toggle(
