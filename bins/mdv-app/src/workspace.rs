@@ -2445,11 +2445,18 @@ impl Workspace {
                 .and_then(Path::parent)
                 .map(|dir| dir.join("cache").join("images"));
             let wake = self.remote_wake.clone();
-            self.fetcher = Some(Fetcher::new(USER_AGENT, cache, move || {
+            let fetcher = Fetcher::new(USER_AGENT, cache, move || {
                 if let Some(wake) = &wake {
                     wake();
                 }
-            }));
+            });
+            // Since toolkit 7d429d1 a download refuses this machine and the local network, and the
+            // viewer keeps that rule: whether it should show images from a server the reader runs
+            // is the owner's call. Only the tests, whose image server listens on a loopback port,
+            // switch it off. The fetcher is new, so nothing has failed under the rule yet.
+            #[cfg(test)]
+            fetcher.allow_private_addresses(true);
+            self.fetcher = Some(fetcher);
         }
         let Some(fetcher) = &self.fetcher else {
             return;
