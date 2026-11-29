@@ -135,6 +135,12 @@ for theme in light dark; do
     shot "settings-switch-sliding-$theme" --"$theme" --dialog settings --flip-setting 5 --motion-at 67 "$fx/showcase.md"
 done
 shot settings-switch-turned-light --light --dialog settings --flip-setting 5 "$fx/showcase.md"
+# The Reading page's "Load images from this PC or local network" (id 36, off by default: the
+# settings-reading-* shots show it off) turned on, in both themes and at the smallest size.
+for theme in light dark; do
+    shot "settings-local-images-on-$theme" --"$theme" --dialog settings --settings-section reading --flip-setting 36 "$fx/showcase.md"
+done
+shot settings-local-images-on-min-dark --dark --size 520x360 --dialog settings --settings-section reading --flip-setting 36 "$fx/showcase.md"
 # The Appearance page with "Animations" turned off, from a scratch settings file, at the
 # smallest size in both themes.
 still="$profile/still"

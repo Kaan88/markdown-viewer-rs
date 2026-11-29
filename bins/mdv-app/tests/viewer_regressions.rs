@@ -212,6 +212,24 @@ fn session_round_trips_and_tolerates_damage() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The local-network images setting is off in a session that never chose, written only once on,
+/// and read back.
+#[test]
+fn the_local_images_setting_is_off_by_default_and_round_trips() {
+    assert!(!Session::default().local_images);
+    assert!(!Session::parse("zoom=100\n").local_images);
+    assert!(
+        !Session::default().serialize().contains("local_images"),
+        "a session that never chose is the file it always was"
+    );
+    let on = Session {
+        local_images: true,
+        ..Session::default()
+    };
+    assert!(Session::parse(&on.serialize()).local_images);
+    assert!(!Session::parse("local_images=0\n").local_images);
+}
+
 #[cfg(unix)]
 #[test]
 fn session_keeps_non_utf8_paths() {

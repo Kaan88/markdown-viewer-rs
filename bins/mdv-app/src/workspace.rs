@@ -2384,6 +2384,48 @@ impl Workspace {
         }
     }
 
+    /// Whether a document's images may come from this computer and the local network.
+    pub fn local_images(&self) -> bool {
+        self.session.local_images
+    }
+
+    /// Turns "load images from this computer and the local network" on or off (owner,
+    /// 2026-11-30; off by default). It adds to a document's permission, never replaces it: a
+    /// document whose remote images are not allowed still loads nothing. Turning it on asks again
+    /// for the images of the allowed documents that the rule refused. Images already shown stay
+    /// when it is turned off; only later downloads are refused.
+    pub fn set_local_images(&mut self, on: bool) {
+        if self.session.local_images == on {
+            return;
+        }
+        self.session.local_images = on;
+        self.persist();
+        let Some(fetcher) = &self.fetcher else {
+            return;
+        };
+        fetcher.allow_private_addresses(on);
+        if !on {
+            return;
+        }
+        // A URL that failed under the rule stays failed until its retry delay passes.
+        fetcher.retry_failed();
+        let always = self.session.remote_images;
+        let mut urls: Vec<String> = Vec::new();
+        for tab in &self.tabs {
+            if let Some(doc) = tab.doc.as_ref().filter(|_| always || tab.remote.allowed) {
+                for url in remote_urls(doc) {
+                    if !urls.contains(&url) {
+                        urls.push(url);
+                    }
+                }
+            }
+        }
+        for url in urls {
+            self.fetch_remote(&url);
+        }
+        self.dirty = true;
+    }
+
     /// Closes the bar for the active document without loading anything.
     pub fn dismiss_remote(&mut self) {
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
@@ -2450,12 +2492,10 @@ impl Workspace {
                     wake();
                 }
             });
-            // Since toolkit 7d429d1 a download refuses this machine and the local network, and the
-            // viewer keeps that rule: whether it should show images from a server the reader runs
-            // is the owner's call. Only the tests, whose image server listens on a loopback port,
-            // switch it off. The fetcher is new, so nothing has failed under the rule yet.
-            #[cfg(test)]
-            fetcher.allow_private_addresses(true);
+            // Since toolkit 7d429d1 (R3) a download refuses this machine and the local network
+            // unless the app allows it: here the reader's setting does. The fetcher is new, so
+            // nothing has failed under the rule yet.
+            fetcher.allow_private_addresses(self.session.local_images);
             self.fetcher = Some(fetcher);
         }
         let Some(fetcher) = &self.fetcher else {
@@ -4314,6 +4354,51 @@ mod tests {
         }
     }
 
+    /// The toolkit refuses a document's image on this machine or the local network (R3); the
+    /// reader's setting, off by default, lifts that. It adds to the document's own permission.
+    #[test]
+    fn a_loopback_image_waits_for_the_setting_and_for_the_documents_permission() {
+        let (url, hits) = image_server();
+        let dir = temp_dir("local-images");
+        let a = write(&dir, "a.md", &format!("![r]({url})\n"));
+        let mut ws = workspace();
+        assert!(!ws.local_images(), "off by default");
+
+        // The setting on is not enough: the document may not load remote images yet.
+        ws.set_local_images(true);
+        ws.open(&a).unwrap();
+        assert!(!shows_red(&mut ws));
+        assert!(!shows_red(&mut ws));
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "nothing loads without the bar's yes"
+        );
+        ws.set_local_images(false);
+
+        // The document allows it, the setting is off: refused, the server never sees a request.
+        ws.allow_remote(false);
+        assert!(!shows_red(&mut ws));
+        finish_downloads(&mut ws);
+        assert!(!shows_red(&mut ws), "a loopback address is refused");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "refused before any connection"
+        );
+
+        // Turning the setting on asks again for what was refused, with no new action.
+        ws.set_local_images(true);
+        assert!(ws.local_images());
+        finish_downloads(&mut ws);
+        assert!(shows_red(&mut ws), "the image loads with both permissions");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Turned off again: what is shown stays.
+        ws.set_local_images(false);
+        assert!(shows_red(&mut ws));
+    }
+
     /// The bar is a function of what the page shows: it is up when the tab may not load remote
     /// images and its page shows placeholders, never when "always" is on or the page shows the
     /// images. A tab that may not load never draws an image another tab loaded, and allowing it
@@ -4325,6 +4410,9 @@ mod tests {
         let text = format!("![r]({url})\n");
         let [a, b, c, d] = ["a.md", "b.md", "c.md", "d.md"].map(|name| write(&dir, name, &text));
         let mut ws = workspace();
+        // The image server is on 127.0.0.1, which the toolkit refuses (R3) unless the reader's
+        // setting allows it; what this test is about is the bar's logic.
+        ws.set_local_images(true);
 
         // Allowed in one tab: loaded, no bar.
         let tab_a = ws.open(&a).unwrap();

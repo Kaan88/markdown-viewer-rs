@@ -32,6 +32,7 @@ pub const OFFER_STALE: u32 = 32;
 pub const SKIP_BRIEF: u32 = 33;
 pub const BRIEF_SECS: u32 = 34;
 pub const MOTION: u32 = 35;
+pub const LOCAL_IMAGES: u32 = 36;
 
 pub const WIDTHS: [&str; 3] = ["Narrow", "Wide", "Full"];
 pub const THEMES: [&str; 3] = ["System", "Light", "Dark"];
@@ -158,6 +159,11 @@ pub fn pages(ws: &Workspace, corners: bool, offer_default: bool) -> Vec<Page> {
             REMOTE_IMAGES,
             "Always load remote images",
             ws.remote_always(),
+        )),
+        Item::new(Row::toggle(
+            LOCAL_IMAGES,
+            "Load images from this PC or local network",
+            ws.local_images(),
         )),
         Item::new(Row::toggle(
             TICK_BOXES,

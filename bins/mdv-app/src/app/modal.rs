@@ -426,6 +426,7 @@ impl App {
             (setting::PAGE_FONT, Value::Text(family)) => _ = self.ws.set_font(false, &family),
             (setting::CODE_FONT, Value::Text(family)) => _ = self.ws.set_font(true, &family),
             (setting::REMOTE_IMAGES, Value::Bool(on)) => self.ws.set_remote_always(on),
+            (setting::LOCAL_IMAGES, Value::Bool(on)) => self.ws.set_local_images(on),
             (setting::TICK_BOXES, Value::Bool(on)) => self.ws.set_edit_always(on),
             (setting::ANIMATIONS, Value::Bool(on)) => self.ws.set_animations(on),
             (setting::MOTION, Value::Bool(on)) => self.ws.set_motion(on),
