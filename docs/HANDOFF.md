@@ -11,6 +11,16 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Release 1.3.0 (2026-11-30, being prepared, not released)
+
+On the owner's word (2026-11-30): "make a new release with directwrite and everything else".
+Branch `release/1.3.0`: the version moves to 1.3.0 (`Cargo.toml`, `Cargo.lock`, the PKGBUILD and
+the Inno Setup script) over `main` at `10f0fbc`, which holds the toolkit pin `7613c96` (#12,
+DirectWrite on Windows) and the setting "Load local network images" (#13, #14), both below. See
+[the 1.3.0 release notes](release-notes/1.3.0.md) and
+`docs/measurements/2026-11-30-1.3.0-against-1.2.2.md`. Released is still 1.2.2: no tag is pushed
+until the owner says so, after `ci` is green on `main` with this merged.
+
 ## Images from this PC or the local network: a setting (2026-11-30, #13, label in #14, not released)
 
 **Decision (the owner, through the apps session, 2026-11-30): "Allow, behind a setting."** The
@@ -39,8 +49,8 @@ the apps session's (mdapps) asking, not for a release. What came with it that to
   move at the pixel level; with `MDSHARED_DIRECTWRITE=0` they are byte-identical to the shots at
   `84c0fc8` (checked: 205 of 205, once the scratch folder's name is not in the picture). The 8
   goldens (`tests/golden`) are re-blessed with `MDV_BLESS=1`: 1.5 to 5.7 % of each image's
-  pixels move (the edges of letters) and every page keeps its size. The owner approves the look
-  by looking (rule 6): this is not yet approved.
+  pixels move (the edges of letters) and every page keeps its size. The owner approved the look
+  (rule 6), as the apps session reports.
 - **A release build reads `MDV_ENGINE` only after `mdview_render::allow_engine_env()`** (toolkit
   `addac76`). mdedit starts `mdview --preview-server` with it set, so `main` calls it first.
 - **A release build reads `MDVIEW_UPDATE_MANIFEST` only after
