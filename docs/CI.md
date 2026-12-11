@@ -1,6 +1,6 @@
 # CI and releases (GitHub Actions)
 
-Three workflows live in `.github/workflows/`. Nothing here needs a secret: the repository, the
+Four workflows live in `.github/workflows/`. Nothing here needs a secret: the repository, the
 forks of winit and softbuffer and the shared crates are all public, and the release job uses the
 default `GITHUB_TOKEN`.
 
