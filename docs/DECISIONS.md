@@ -41,3 +41,37 @@ base64 0.22). All 224 shots of `tests/shots.sh` are byte-identical between the t
 adopts instead of porting.
 **From.** The brief of 2026-12-11; the toolkit's `docs/CHANGES.md` for 2026-12-11 and
 `docs/features/library-sort-ages-manual.md` at `2fe67cb`.
+
+## D-002 — 2026-12-11 — Where the library's order is kept, and what the toolkit chose that the owner should know
+
+**Decision.** The library's sort and the groups' dragged order are the toolkit's
+`library::order`, kept in `library.ini` in the library folder, beside the group files; last
+opened is a log in the same folder, `opened.ini`, shared with mdedit (so both apps show the same
+"last opened" and it travels with the folder; separate from `library.ini` so the frequent writes
+of opens never put the owner's chosen order at risk). A note's manual place is its line's order
+in its group file: no new data, and a note added later goes at the end of its section. Sections
+keep the order they are written in — the sorts reorder notes inside sections and the groups,
+never the sections. "Created" is the file system's creation time: Windows saves keep it, and on
+macOS and Linux a save that renames a new file over the old one gives the note a new creation
+time, so "created" reads as the last such save there. A library with no `library.ini` reads
+exactly as mdview 1.3.0 read it (manual, groups by file name, notes as written); neither file
+is a `.md` file, so no reader of the library takes either for a group.
+**Why.** The toolkit's choices (#363), kept by both apps; recorded here so mdview's owner finds
+them without reading the toolkit's notes.
+**Overturned by.** The toolkit changing where the order is kept, or the owner wanting the
+order in an app's settings instead of with the folder.
+**From.** The toolkit's `docs/features/library-sort-ages-manual.md` at `2fe67cb`, "Where things
+are kept, and why".
+
+## D-003 — 2026-12-11 — The sort menu speaks English, because mdview does
+
+**Decision.** The menu of sorts lists `Sort::ALL` by `Sort::label()` ("Name", "Last changed",
+"Last opened", "Created", "Manual"), the toolkit's words, without a translation layer of
+mdview's own: mdview's every string is English, and the brief's "in every language mdview has"
+is that one.
+**Why.** mdview has no other language to speak; adding strings of its own for the same five
+words would only drift from the toolkit's labels.
+**Overturned by.** mdview gaining a second language (then the five labels go into its
+translations beside the rest of its words).
+**From.** The brief of 2026-12-11 ("Words: mdview's own strings, in every language mdview
+has"); `strings` in `bins/mdv-app/src/commands.rs`, which has English only.

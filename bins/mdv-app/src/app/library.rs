@@ -4,7 +4,8 @@
 use super::*;
 use crate::menu::{Item, Menu};
 use crate::notes::{MISSING, Pending};
-use crate::ui::{Act, DialogKind, Popup, PopupKind};
+use crate::ui::{Act, DialogKind, Hit, Popup, PopupKind};
+use mdshared_app::library::order::Sort;
 
 impl App {
     /// Looks for the notes library on a helper thread: mdedit's settings file is read and the
@@ -74,6 +75,31 @@ impl App {
     /// The Refresh button: the library is read again.
     pub(super) fn notes_refresh(&mut self) {
         self.ui.notes.load();
+    }
+
+    /// The sort button in the Notes face's head: the menu of sorts under it, a tick on the one
+    /// the library is in (`Sort::ALL` by its label; the words are the toolkit's, and mdview's
+    /// only language is English).
+    pub(super) fn notes_sort_menu(&mut self) {
+        let Some(b) = self.hit_rect(Hit::NotesSort) else {
+            return;
+        };
+        let sort = self.ui.notes.sort();
+        let items: Vec<Item<Act>> = Sort::ALL
+            .iter()
+            .map(|&s| Item::new(Act::NotesSort(s), s.label()).checked(s == sort))
+            .collect();
+        let menu = Menu::new(items, b.right(), b.bottom() + 4.0, true);
+        self.show_popup(Popup::new(PopupKind::NotesSort, menu));
+        self.ui.tips.hide();
+    }
+
+    /// A sort was picked: it is kept in the library's `library.ini` and the rows are built
+    /// again in it.
+    pub(super) fn notes_choose_sort(&mut self, sort: Sort) {
+        if let Err(why) = self.ui.notes.choose_sort(sort) {
+            self.ws.set_status(&why);
+        }
     }
 
     /// "Add this file to the notes library…" for the tab at `index`.
@@ -194,5 +220,13 @@ impl App {
             self.ui.mouse = (r.x + 30.0, r.bottom() + 6.0);
         }
         self.library_add_for_shot();
+    }
+
+    /// For a shot: the menu of sorts under the head's button.
+    pub(super) fn notes_sort_for_shot(&mut self) {
+        if let Some(r) = self.hit_rect(Hit::NotesSort) {
+            self.ui.mouse = (r.cx(), r.cy());
+        }
+        self.notes_sort_menu();
     }
 }

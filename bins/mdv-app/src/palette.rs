@@ -183,8 +183,9 @@ impl PaletteState {
         ];
         let mut listed = Vec::new();
         if let Some(n) = notes
-            && let Some(library) = n.library()
+            && let Some(library) = n.shown()
         {
+            // The library as shown, in the sort chosen for it: its notes come in that order.
             let (more, these) = library_notes(library, |p| n.resolved(p));
             groups.extend(more);
             listed = these;

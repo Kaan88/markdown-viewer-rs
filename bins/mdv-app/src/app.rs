@@ -2754,6 +2754,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
             app.right_press();
         }
         Some(ShotMenu::Library) => app.library_groups_for_shot(),
+        Some(ShotMenu::NotesSort) => app.notes_sort_for_shot(),
         Some(ShotMenu::Find) => {
             if let Some(r) = app.hit_rect(Hit::Find) {
                 app.ui.mouse = (r.x + 60.0, r.cy());

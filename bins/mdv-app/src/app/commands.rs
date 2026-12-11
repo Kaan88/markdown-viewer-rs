@@ -160,6 +160,7 @@ impl App {
             Hit::FilesFolder | Hit::FilesOpenFolder => self.command(C::OpenFolder),
             Hit::PaneFace(face) => self.pane_face(face),
             Hit::NotesRow(i) => self.notes_row(i),
+            Hit::NotesSort => self.notes_sort_menu(),
             Hit::NotesRefresh => self.notes_refresh(),
             Hit::OutlineRow(i) => {
                 self.ui.outline_focus = Some(i);
@@ -244,6 +245,7 @@ impl App {
             Act::Cmd(id) => self.command(id),
             Act::TabCmd(id, i) => self.tab_command(id, i),
             Act::LibraryPut(i) => self.library_put_in(i),
+            Act::NotesSort(s) => self.notes_choose_sort(s),
             Act::Recent(path) => {
                 let _ = self.ws.open_recent(&path);
             }

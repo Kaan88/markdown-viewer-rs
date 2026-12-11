@@ -21,6 +21,8 @@ pub enum ShotMenu {
     Find,
     /// The groups of the notes library, to choose where the open file is added.
     Library,
+    /// The sorts of the notes library, from its head's button.
+    NotesSort,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,6 +361,7 @@ impl Args {
                         Some("page") => Some(ShotMenu::Page),
                         Some("find") => Some(ShotMenu::Find),
                         Some("library") => Some(ShotMenu::Library),
+                        Some("notes-sort") => Some(ShotMenu::NotesSort),
                         _ => None,
                     }
                 }

@@ -16,7 +16,9 @@ use crate::chrome::{Ctx, glyph};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::ui::{Hit, Scroller, Side, Ui};
 use crate::workspace::Workspace;
+use mdshared_app::library::order::{self, Order, Sort};
 use mdshared_app::library::put::{self, PutError};
+use mdshared_app::library::times::Times;
 use mdshared_app::library::tree::{self, Kind, Row};
 use mdshared_app::library::{self, Library};
 use mdshared_ui::anim::Animator;
@@ -60,6 +62,15 @@ pub fn not_added(file: &Path, why: &PutError) -> String {
         ),
         other => format!("The library file could not be written: {other}"),
     }
+}
+
+/// Why the reader's choice of sort could not be kept in `library.ini` (the folder may not be
+/// writable). The choice shows in this window all the same.
+pub fn sort_not_kept(dir: &Path, why: &std::io::Error) -> String {
+    format!(
+        "The sort could not be kept in {}: {why}",
+        dir.join(order::FILE).display()
+    )
 }
 /// A pane narrower than this leaves the notes' folders out: the titles need the room.
 const FOLDER_MIN_PANE: f32 = 210.0;
@@ -130,7 +141,16 @@ pub struct Notes {
     pub available: bool,
     /// The face shown in the Files pane.
     pub on: bool,
+    /// The library as read: the one files are added to and the groups are named by.
     library: Option<Library>,
+    /// The library in the sort chosen for it ([`order::arranged`]): the one the rows and the
+    /// palette list.
+    arranged: Option<Library>,
+    /// The sort and the groups' order of this library, from `library.ini` in its folder.
+    order: Order,
+    /// When each note's file changed, was made and was last opened, taken with the library
+    /// ([`Times::read`]): what the time sorts go by, and the age at a row's end.
+    times: Times,
     pub rows: Vec<Row>,
     folded: HashSet<String>,
     pub pending: Option<Pending>,
@@ -155,6 +175,9 @@ impl Notes {
             available,
             on: false,
             library: None,
+            arranged: None,
+            order: Order::default(),
+            times: Times::default(),
             rows: Vec::new(),
             folded: HashSet::new(),
             pending: None,
@@ -173,6 +196,9 @@ impl Notes {
         self.dir = found.dir;
         self.available = found.available;
         self.library = None;
+        self.arranged = None;
+        self.order = Order::default();
+        self.times = Times::default();
         self.keys = None;
         self.rows.clear();
         self.stamp += 1;
@@ -195,14 +221,27 @@ impl Notes {
         }
     }
 
-    /// Reads the library again.
+    /// Reads the library again: the library, the sort and the groups' order of it
+    /// (`library.ini`), and the times the time sorts go by, all together, wherever the library
+    /// is read (showing the face, Refresh, after an add).
     pub fn load(&mut self) {
         self.available = self.dir.as_deref().is_some_and(Path::is_dir);
         self.library = self.dir.as_deref().map(library::read);
+        self.order = self.dir.as_deref().map(Order::read).unwrap_or_default();
+        self.times = self.library.as_ref().map(Times::read).unwrap_or_default();
+        self.rearrange();
         self.keys = None;
         // What `tree::empty_state` says, from the look just taken.
         self.no_rows = if self.available { NO_NOTES } else { NO_FOLDER };
         self.rebuild();
+    }
+
+    /// The library in the sort chosen for it: the one the rows and the palette list.
+    fn rearrange(&mut self) {
+        self.arranged = self
+            .library
+            .as_ref()
+            .map(|l| order::arranged(l, &self.order, &self.times));
     }
 
     /// Resolves the library's notes for the palette, once per read of the library: one look at
@@ -232,7 +271,7 @@ impl Notes {
 
     fn rebuild(&mut self) {
         self.rows = self
-            .library
+            .arranged
             .as_ref()
             .map(|l| tree::rows(l, &self.folded))
             .unwrap_or_default();
@@ -257,9 +296,35 @@ impl Notes {
         self.folded.contains(key)
     }
 
-    /// The library as last read.
+    /// The library as last read: the one files are added to, and the one files are named by.
     pub fn library(&self) -> Option<&Library> {
         self.library.as_ref()
+    }
+
+    /// The library in the sort chosen for it: the one the rows list and the palette does.
+    pub fn shown(&self) -> Option<&Library> {
+        self.arranged.as_ref()
+    }
+
+    /// The sort chosen for this library.
+    pub fn sort(&self) -> Sort {
+        self.order.sort
+    }
+
+    /// The reader picked `sort` for this library: it is set and written to `library.ini` in the
+    /// library's folder, and the rows are built again. `Err` says why it could not be kept (the
+    /// choice still shows in this window; the next read of the library takes the file again).
+    pub fn choose_sort(&mut self, sort: Sort) -> Result<(), String> {
+        if self.order.sort == sort {
+            return Ok(());
+        }
+        self.order.sort = sort;
+        if let Some(dir) = self.dir.as_deref() {
+            self.order.write(dir).map_err(|e| sort_not_kept(dir, &e))?;
+        }
+        self.rearrange();
+        self.rebuild();
+        Ok(())
     }
 
     /// The groups an added file can go in, by name and file; empty when the library has none
@@ -384,6 +449,15 @@ fn row_folder(p: &mut Painter, row: &Row, face: Face, pane: f32, room: f32) -> (
 pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Rect) {
     let pal = *c.pal;
     draw_head_row(c, ui, r, "NOTES");
+    // The sort button, left of Refresh, while the library is shown.
+    if ui.notes.on {
+        let b = Rect::new(r.right() - 2.0 * HEAD_ACTION, r.y + 6.0, 28.0, 28.0);
+        if let Some(fill) = c.fill_for(Hit::NotesSort, false, false) {
+            c.p.rbox(b, 5.0, fill);
+        }
+        c.p.icon(glyph::SORT, 14.0, b.cx(), b.cy(), pal.muted);
+        c.hit(Hit::NotesSort, b);
+    }
     let b = Rect::new(r.right() - HEAD_ACTION, r.y + 6.0, 28.0, 28.0);
     if let Some(fill) = c.fill_for(Hit::NotesRefresh, false, false) {
         c.p.rbox(b, 5.0, fill);
@@ -392,7 +466,7 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
     c.hit(Hit::NotesRefresh, b);
 
     let mut area = Rect::new(r.x, r.y + HEAD, r.w, (r.h - HEAD).max(0.0));
-    let omitted = ui.notes.library().and_then(|l| {
+    let omitted = ui.notes.shown().and_then(|l| {
         let shown = ui
             .notes
             .rows
@@ -656,5 +730,87 @@ mod tests {
         n.put(&file, &note).unwrap();
         assert!(lib.join("notes.md").is_file());
         assert!(n.rows.iter().any(|r| r.label == "Plan"));
+    }
+
+    /// A library whose file names sort apart from the groups' names, so the manual and name
+    /// orders differ: `aaa.md` is named Zeta, `zzz.md` Alpha group.
+    fn two_groups(lib: &Path) {
+        std::fs::write(
+            lib.join("aaa.md"),
+            "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            lib.join("zzz.md"),
+            "# Alpha group\n\n- [Mu note](<m/Mu.md>)\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(lib.join("a")).unwrap();
+        std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+        std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+        std::fs::create_dir_all(lib.join("m")).unwrap();
+        std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+    }
+
+    /// The sort is the library's own, kept in `library.ini` beside its group files: read with
+    /// the library, and a choice is written there (so mdedit and the next read see it).
+    #[test]
+    fn the_sort_is_read_from_library_ini_and_a_choice_keeps_it_there() {
+        let s = scratch("sort-ini");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        two_groups(&lib);
+        // No file yet: the manual sort, as every library read before this had.
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        assert_eq!(n.sort(), Sort::Manual);
+        // A sort written by mdedit (or another mdview) is taken.
+        std::fs::write(lib.join("library.ini"), "[library]\nsort=name\n").unwrap();
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        assert_eq!(n.sort(), Sort::Name);
+        // The reader picks another: it is written where the library keeps it.
+        n.choose_sort(Sort::Changed).unwrap();
+        let ini = std::fs::read_to_string(lib.join("library.ini")).unwrap();
+        assert!(ini.contains("sort=changed"), "{ini}");
+        assert_eq!(n.sort(), Sort::Changed);
+    }
+
+    /// The rows follow the sort chosen: by the groups' and notes' names, or as written. A time
+    /// sort with no times keeps the written order (every sort is stable on it).
+    #[test]
+    fn the_rows_follow_the_sort_chosen() {
+        let s = scratch("sort-rows");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        two_groups(&lib);
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        fn labels(n: &Notes) -> Vec<&str> {
+            n.rows.iter().map(|r| r.label.as_str()).collect()
+        }
+        // Manual: the files in name order, the notes as written.
+        assert_eq!(
+            labels(&n),
+            ["Zeta", "Beta note", "Alpha note", "Alpha group", "Mu note"]
+        );
+        // Name: the groups by name, the notes by title.
+        n.choose_sort(Sort::Name).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Alpha group", "Mu note", "Zeta", "Alpha note", "Beta note"]
+        );
+        // A time sort with no times (the files were never looked at here): nothing moves.
+        n.choose_sort(Sort::Opened).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Zeta", "Beta note", "Alpha note", "Alpha group", "Mu note"]
+        );
+        // Back to the written order.
+        n.choose_sort(Sort::Manual).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Zeta", "Beta note", "Alpha note", "Alpha group", "Mu note"]
+        );
     }
 }

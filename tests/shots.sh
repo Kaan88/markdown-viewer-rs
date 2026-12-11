@@ -381,7 +381,7 @@ mkdir -p "$root/target"
 mkdir "$nl"
 notes_scratch="$nl"
 abs() { (cd "$1" && (pwd -W 2>/dev/null || pwd)); }
-mkdir -p "$nl/full" "$nl/one" "$nl/empty" "$nl/small"
+mkdir -p "$nl/full" "$nl/one" "$nl/empty" "$nl/small" "$nl/sorted"
 cp -r "tests/notes-library/." "$nl/full/"
 cp -r "tests/notes-library/." "$nl/one/"
 rm -f "$nl/one/Work.md"
@@ -394,6 +394,12 @@ full="$(notes_settings s-full "$(abs "$nl/full")")"
 one="$(notes_settings s-one "$(abs "$nl/one")")"
 empty="$(notes_settings s-empty "$(abs "$nl/empty")")"
 nowhere="$(notes_settings s-nowhere "$(abs "$nl")/not-made")"
+# A copy with a sort chosen for it (`library.ini`): the sort menu's shot ticks "Last changed";
+# the other shots keep the library as it reads with no such file (Manual).
+sorted="$(abs "$nl/sorted")"
+cp -r "$nl/full/." "$sorted/"
+printf '[library]\nsort=changed\n' >"$sorted/library.ini"
+sorted_settings="$(notes_settings s-sorted "$sorted")"
 for theme in light dark; do
     # The face, with a note of the library open (its row selected); a group folded is in the unit test.
     MDEDIT_SETTINGS="$full" shot "notes-pane-$theme" --"$theme" --files --notes "$nl/full/Personal/Budget.md"
@@ -410,5 +416,7 @@ for theme in light dark; do
     MDEDIT_SETTINGS="$full" shot "menu-library-groups-$theme" --"$theme" --menu library "$fx/showcase.md"
     MDEDIT_SETTINGS="$full" shot "menu-page-library-$theme" --"$theme" --menu page "$fx/showcase.md"
     MDEDIT_SETTINGS="$full" shot "palette-notes-$theme" --"$theme" --palette "" "$fx/showcase.md"
+    # The sorts, from the head's button, with "Last changed" ticked (library.ini above).
+    MDEDIT_SETTINGS="$sorted_settings" shot "menu-notes-sort-$theme" --"$theme" --files --notes --menu notes-sort "$sorted/Personal/Budget.md"
 done
 ls "$out" | wc -l

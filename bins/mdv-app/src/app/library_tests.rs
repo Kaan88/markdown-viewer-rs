@@ -366,6 +366,57 @@ fn the_palette_lists_the_library_notes_by_title_and_opens_the_one_chosen() {
     );
 }
 
+/// The palette follows the sort the library is in, as the pane's rows do: with the groups'
+/// order in `library.ini` (Work before Personal), its notes come first there too.
+#[test]
+fn the_palette_lists_the_notes_in_the_order_the_library_is_shown_in() {
+    use crate::palette::Target;
+    let root = scratch("palette-order");
+    let lib = root.join("library");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("aaa.md"),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+    )
+    .unwrap();
+    std::fs::write(lib.join("zzz.md"), "# Kappa\n\n- [Mu note](<m/Mu.md>)\n").unwrap();
+    std::fs::create_dir_all(lib.join("a")).unwrap();
+    std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+    std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+    std::fs::create_dir_all(lib.join("m")).unwrap();
+    std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+    // The groups dragged the other way round: Kappa (zzz.md) first, Zeta (aaa.md) second.
+    std::fs::write(
+        lib.join("library.ini"),
+        "[library]\nsort=manual\ngroup=zzz.md\ngroup=aaa.md\n",
+    )
+    .unwrap();
+    let mut a = app_with(&lib, &[]);
+    a.command(CommandId::CommandPalette);
+    a.compose();
+    let notes: Vec<_> = palette_targets(&a)
+        .into_iter()
+        .filter_map(|t| match t {
+            Target::Note(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let at = |p: &Path| {
+        notes
+            .iter()
+            .position(|n| n.ends_with(p))
+            .unwrap_or_else(|| panic!("{p:?} not listed: {notes:?}"))
+    };
+    // Kappa's note is listed before Zeta's, as the library is shown in its pane.
+    let mu = Path::new("m").join("Mu.md");
+    let beta = Path::new("a").join("Beta.md");
+    assert!(at(&mu) < at(&beta), "{notes:?}");
+    assert!(
+        at(&beta) < at(&Path::new("a").join("Alpha.md")),
+        "{notes:?}"
+    );
+}
+
 #[test]
 fn a_note_the_library_lists_but_disk_does_not_is_listed_and_cannot_be_chosen() {
     use super::tests::type_text;
