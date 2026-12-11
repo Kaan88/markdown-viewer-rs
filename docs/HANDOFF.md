@@ -11,6 +11,81 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## The pin `3e8f27b0`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, not released)
+
+The brief of 2026-12-12: the pin moves on, the toolkit's list pictures are taken (#366),
+and the library writers' review fixes (#368) are adopted — mdview's half of the action
+items; mdedit builds the same beside it. Three commits over `origin/main` (`d31aa84`,
+#23 library sort), one per piece.
+
+- **The pin** (`34f3a4c`): every toolkit `rev` from `2fe67cb` to
+  `3e8f27b0c1d6537a69fcad8d3084a8a4fee2cde5` (the toolkit's main, after #365-#371) in the
+  eight keys of `bins/mdv-app/Cargo.toml` and the three of `bins/mdv-bench/Cargo.toml`.
+  No deprecation in the range (nothing has been deprecated since 2026-11-28) and none at
+  `-D warnings`; `Cargo.lock` moves the ten toolkit source revisions, no package added,
+  removed or bumped. #371 (the review of #369) is mdedit's parts and `files::create_new`:
+  mdview calls none of it directly, and where `create_new`'s new `Unsupported` (a drive
+  with neither a no-replace rename nor hard links: nothing written, the error's own words)
+  reaches mdview through `Order::write` or `record_open`, it shows in the strip through
+  the same refusals as any other write error (below), which cannot panic.
+- **Pictures in lists** (`ccc0aa1`, D-007): `set_list_picture_cap(true)` on the workspace's
+  renderer and the presentation's — a picture inside a list item draws no wider than the
+  smaller of its item's text and 400 logical px, aspect kept; a smaller picture, a
+  top-level picture, a diagram, a formula and a floated picture draw as they did. A click
+  on a picture opens the diagram zoom view with the picture whole: the press carries the
+  renderer's `Hit::image`, the release returns `Click::Picture`, and the view takes
+  `image_pixels`' full-size raster (a remote picture not arrived says "The picture could
+  not be loaded"). The pointer shows its hand over a picture, as over a diagram. Fixture
+  `list-pictures.md` with a 1600 × 900 screenshot (`assets/wide.png`, made for it) beside
+  the small badge; shot flag `--zoom-picture N` (`Workspace::nth_picture_hit` walks the
+  page for the hits).
+- **The library writers' fixes** (`5b2f8f3`, D-008): `Order::write`'s and `record_open`'s
+  refusal of a foreign or unreadable `library.ini` / `opened.ini` (F17) is said in
+  mdview's words — "The sort could not be kept: library.ini was not written by mdview or
+  mdedit, so it was left as it is." (`InvalidData`; every other error keeps its old
+  framing) — and an open the log cannot take comes back from the worker as the new
+  `Wake::LibraryLog` to the strip, where before the worker's `let _` swallowed it; the
+  files are never replaced and nothing panics. The Manual drag's move between groups'
+  files takes the note as `written_note` and writes it with `add_written_before` /
+  `add_written_in_group` (F5), so brackets, `%20`, a relative path out of the folder and
+  a backslash are not rebuilt from the title and the path. The times poll is
+  `Job::finished` (F14): `take()` then `running()` could drop a result that landed
+  between the looks, with the job's last wake already spent.
+- **Tests**, each checked to fail with its piece undone: the capped box is 400 px with its
+  16:9 kept and a click names the picture and gives 1600 × 900 whole (cap removed: fails;
+  the release's picture arm removed: fails); the app-level click opens the zoom view
+  (`handle_click` arm removed: fails); a shot naming a picture a page does not have
+  writes no PNG and exits 2 (the shot's picture block removed: fails); the foreign
+  `library.ini` left as it is with the refusal in mdview's words (`InvalidData` words
+  removed: fails — the toolkit's text shown instead); a foreign `opened.ini` left as it
+  is and the strip told (the worker's `let _` back: fails); the link as written above a
+  note and at a group's end, `%20` included (`add_note_before`/`add_note_in_group` back:
+  both drag tests fail — the old expectation now asserts the `<>` kept); the result
+  landing between the poll's looks taken (`take()`+`running()` back, the poll's gate
+  kept: fails, deterministically — the test holds the read's work and the job's last
+  wake behind the poll, gates like the toolkit's own F14 hook, `notes.rs`'s `test_gates`).
+  The full workspace suite on the final head: 500 passed, 2 ignored, 0 failed.
+- **Shots** (`tests/shots.sh`), both themes, looked at: `list-picture-light`/`-dark`
+  (the capped screenshot at 400 px in the item, its shape kept, the badge below
+  unchanged) and `list-picture-zoom-light`/`-dark` (the zoom the click opens, the picture
+  whole over the window). Against the run at the bare pin `3e8f27b0` (before the
+  fixture): 220 of the 230 byte-identical; the 10 that move (`files-pane`, `both-panes`,
+  `files-turn*`, `folder-search-*`, `notes-switch-files-*`) are the Files-pane shots,
+  one row lower from `list-pictures.md` — the same ten `italic.md` moved in 2026-12-11 —
+  and folder search counts 30 files, not 29 (checked: the differing pixels start at the
+  pane's rows, row 613).
+- **Budgets** (`docs/measurements/2026-12-12-pin-3e8f27b0-against-main.md`, 9 interleaved
+  runs against `origin/main`, the PC at 45 % with 3 cargo and 8 rustc processes of other
+  sessions throughout): first frame medians 82.9 and 80.4 ms, level and inside the 100 ms
+  budget; private memory 26.11 and 26.12 MiB, +19 KiB. `mdview.exe` +41 KiB (+0.4 %).
+- **Not verified**: by hand in a real window (a click on a capped picture, a capped
+  picture in a presentation, the strip's refusal against a genuinely foreign
+  `library.ini` — the tests drive all three headlessly); Linux and macOS (CI only);
+  `create_new`'s `Unsupported` against a real drive that has neither mechanism (no such
+  drive here; the path is the ordinary io-error display).
+
+---
+
 ## The library sorts, ages, last opened, and a manual order (2026-12-12, branch `feat/p3-library`, not released)
 
 Phase 3, items 2 to 4 of the 2026-12 work plan, mdview's half (mdedit built the same beside it;

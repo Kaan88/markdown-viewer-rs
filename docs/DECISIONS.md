@@ -136,3 +136,42 @@ land).
 **From.** mdedit's `library_times_start`/`library_times_take` (its app/library.rs), read at
 the owner's asking; mdview's own background load (`workspace/load.rs`, PR #22) for the wake
 and the job. mdedit's decisions of the same shape are its D-327 to D-331.
+
+## D-007 — 2026-12-12 — A picture of the page opens whole in the diagram zoom view; the cap on wherever pages are drawn
+
+**Decision.** The list-picture cap (the toolkit's #366) is on for every page mdview draws:
+the workspace's renderer and the presentation's, not only the reading view — a slide and a
+page show the same picture the same way. A click on a picture (the renderer's `Hit::image`,
+inline or floated) opens the existing zoom view with `image_pixels`' full-size raster, the
+view the diagram's zoom already is; the pointer shows its hand over a picture as over a
+diagram. A remote picture that has not arrived (or is gone) says "The picture could not be
+loaded" instead of opening. No cursor hint for `capped`: the hand over every picture says
+"opens whole" once, not two different hands.
+**Why.** One zoom view to keep (panning, wheel, Esc, the origin check), and one answer to
+"what does a click on a picture do" everywhere mdview draws a page.
+**Overturned by.** The owner wanting pictures (or only capped ones) to carry a distinct
+cursor, or the presentation's slides to take picture clicks too (their input is the
+presentation's own).
+**From.** The brief of 2026-12-12, item 2; the toolkit's `docs/features/list-pictures.md`
+("mdview wires the click to its zoom view and decides its own cursors").
+
+## D-008 — 2026-12-12 — The library's refusals are said in mdview's words, and an unlogged open is a wake
+
+**Decision.** The toolkit's F17 refusals (`Order::write` and `record_open` leaving a
+foreign or unreadable `library.ini` / `opened.ini` as it is, with an `io::Error`) are shown
+in mdview's words, not the toolkit's: "…was not written by mdview or mdedit, so it was left
+as it is." — the toolkit's text names the file a second time and says "the app". The
+refusal is told apart by `ErrorKind::InvalidData`; every other error keeps the framing it
+had ("…could not be kept in <path>: <why>"). `record_open` runs on a worker, so its
+refusal comes back as a new `Wake::LibraryLog(String)` and the strip shows it — the worker
+never swallowed an error silently again. Where the toolkit's `create_new` `Unsupported`
+(#371, a drive with neither a no-replace rename nor hard links) reaches mdview through
+these same writers, its own words show through the same paths: an `Unsupported` is not an
+`InvalidData`, so it keeps the generic framing, writes nothing, and cannot panic.
+**Why.** The strip is mdview's voice (its F5/F8 refusals name the file once, in the
+viewer's words), and an error that reaches the window from a worker has exactly one door:
+a `Wake`.
+**Overturned by.** The owner preferring the toolkit's own text verbatim (then the
+`InvalidData` arm goes and the generic framing stays).
+**From.** The brief of 2026-12-12, item 3; the toolkit's `docs/features/library-sort-ages-manual.md`,
+"The review's fixes" (F14, F17), and `own.rs`'s refusal text at `3e8f27b0`.
