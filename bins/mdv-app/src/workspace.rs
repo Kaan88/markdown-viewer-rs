@@ -3788,6 +3788,19 @@ impl Workspace {
         self.dirty = true;
     }
 
+    /// [`update_finished`](Self::update_finished) for the guarded session's answer: a refusal
+    /// (another copy installing, an installer needed, the installation changed) is said in its
+    /// own words ([`updater::refusal`]); any other failure as before.
+    pub fn update_finished_guarded(&mut self, result: Result<(), updater::InstallError>) {
+        let refusal = result.as_ref().err().and_then(updater::refusal);
+        if let Some(text) =
+            (self.updates).finished(&updater::APP, result.map_err(|e| e.to_string()))
+        {
+            self.message(refusal.unwrap_or(&text));
+        }
+        self.dirty = true;
+    }
+
     /// Records what a restart would start, for the installation about to begin.
     pub fn update_set_relaunch(&mut self, target: Option<PathBuf>) {
         self.updates.set_relaunch(target);

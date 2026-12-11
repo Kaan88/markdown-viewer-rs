@@ -1249,6 +1249,7 @@ impl App {
             Wake::Update(updater::Event::Installed(result)) => {
                 self.ws.update_finished(result);
             }
+            Wake::Installed(result) => self.ws.update_finished_guarded(result),
             Wake::Export(progress) => self.export_progress(progress),
             #[cfg(not(windows))]
             Wake::Dialog(answer) => {
@@ -1287,13 +1288,17 @@ impl App {
         if self.session.is_none() {
             return;
         }
-        let Some(files) = updater::installed_files() else {
+        let Some(session) = self.update_session() else {
             return;
         };
         let due = self.ws.update_check_due(unix_now());
         let proxy = self.proxy.clone();
         spawn_updater(move || {
-            updater::clean_up(&files);
+            // Under the installation's lock; a copy whose installation is busy or changed
+            // leaves the leftovers to the next launch.
+            if let Ok(session) = &session {
+                session.clean_up();
+            }
             if due && let Some(proxy) = proxy {
                 let result = updater::check(&updater::fetch);
                 let _ = proxy.send_event(Wake::Update(updater::Event::Checked {
@@ -1325,23 +1330,44 @@ impl App {
         }
     }
 
-    /// Downloads and swaps in the version that was offered, on its own thread.
+    /// The updater's session for this process, made the first time it is asked for (at launch
+    /// for a window with a session) and kept: an update installs only over the installation
+    /// this process started from. `None` for a copy that cannot update itself.
+    pub(super) fn update_session(
+        &mut self,
+    ) -> Option<Result<updater::Guarded, updater::InstallError>> {
+        if self.update_session.is_none() {
+            self.update_session = updater::session();
+        }
+        self.update_session.clone()
+    }
+
+    /// Downloads and swaps in the version that was offered, on the updater's thread, through
+    /// the guarded session (one installation at a time, and only over the installation this
+    /// process started from); its answer comes back as `Wake::Installed`.
     pub(super) fn install_update(&mut self) {
         let (Some(files), Some(proxy)) = (updater::installed_files(), self.proxy.clone()) else {
+            self.ws.set_status(updater::NOT_INSTALLED);
+            return;
+        };
+        let Some(session) = self.update_session() else {
             self.ws.set_status(updater::NOT_INSTALLED);
             return;
         };
         let Some(offer) = self.ws.update_begin() else {
             return;
         };
+        let session = match session {
+            Ok(session) => session,
+            Err(e) => {
+                self.ws.update_finished_guarded(Err(e));
+                return;
+            }
+        };
         self.ws
             .update_set_relaunch(mdshared_app::relaunch::target(Some(&files)));
-        spawn_updater(move || {
-            let result = updater::install(&offer, &files, &updater::fetch);
-            if result.is_ok() {
-                updater::record_version(&offer.version);
-            }
-            let _ = proxy.send_event(Wake::Update(updater::Event::Installed(result)));
+        session.spawn_install(offer, updater::fetch, move |result| {
+            let _ = proxy.send_event(Wake::Installed(result));
         });
     }
 

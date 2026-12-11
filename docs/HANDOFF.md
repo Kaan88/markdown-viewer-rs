@@ -152,6 +152,33 @@ could not keep what a link does beside it. The app runs its own frame loop over 
   looked at: the tick and the warning sign in the muted ink before the text, the link in the
   accent after it.
 
+### The safer Windows updater (`updater::Guarded`, toolkit CS19)
+
+`updater::session()` makes `Guarded::new(APP, installed_files())`; `App::update_session` makes it
+once (at launch for a window with a session, else at the first Update) and keeps it. The launch
+thread calls `session.clean_up()` (skipped when the session could not be made) and then the
+same check as before; `install_update` calls `session.spawn_install`, whose
+`Result<(), InstallError>` comes back as the new `Wake::Installed` and goes to
+`Workspace::update_finished_guarded`; a session that could not be made answers the Update button
+with its error at once. `--install-update` is `install_and_restart_guarded`. `Guarded::install`
+records the version in the installed-apps entry itself, so `updater::record_version` is gone.
+The lock file `mdview.exe.lck` is the app's, not the installer's: `packaging/windows/mdview.iss`
+names it under `[UninstallDelete]` so an uninstall removes it (not run: the installer was not
+built here).
+
+- **Plain words** (`updater::refusal`): `Busy` "Another mdview is installing an update. Try again
+  in a moment."; `InstallerRequired` "This copy of mdview cannot update itself. Run the mdview
+  installer to update it."; `InstallationChanged` "mdview was updated or reinstalled since this
+  window opened. Close and reopen mdview to update."; anything else keeps "The update could not
+  be installed. Nothing was changed." The offer stays in the bar.
+- **Not taken:** `Guarded::spawn_at_launch`, which would also restore a missing engine from the
+  manifest at launch (a new download the app has not done before); the launch keeps its own
+  thread with the guarded clean-up.
+- **Tests** (`app/update_tests.rs`): `Busy`, `InstallationChanged`, `InstallerRequired`,
+  another failure and success, each fed through `Wake::Installed`, with the words said and the
+  bar's stage. The three refusals fail without `updater::refusal` (checked). Not faked: a real
+  lock held by another process or a replaced executable (the toolkit's own tests run those).
+
 ## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
 
 The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the

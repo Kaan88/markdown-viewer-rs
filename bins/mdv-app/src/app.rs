@@ -77,6 +77,8 @@ mod tests;
 mod toast_tests;
 #[cfg(test)]
 mod toolkit_routes_tests;
+#[cfg(test)]
+mod update_tests;
 
 /// Over a vertical scrollbar at the window's right edge the east resize band is only this wide
 /// (px), so the thumb, which starts 3 px in, can be grabbed.
@@ -136,6 +138,8 @@ pub enum Wake {
     Preview,
     /// An updater thread has an answer.
     Update(updater::Event),
+    /// The guarded session's installation finished (`updater::Guarded::spawn_install`).
+    Installed(Result<(), updater::InstallError>),
     /// The helper thread asked whether a window of mdedit still answers: true if one does.
     Sister(bool),
     /// A file or folder dialog, which runs on a helper thread off Windows, was closed.
@@ -295,6 +299,9 @@ struct App {
     find_pointer: crate::textfield::Pointer,
     /// The pointer on each scroller's bar (toolkit `scroll::BarPointer`).
     bar_ptrs: crate::ui::BarPointers,
+    /// The updater's session, made once, the first time it is needed (`updater::session`):
+    /// the installation as this process found it.
+    update_session: Option<Result<updater::Guarded, updater::InstallError>>,
     cursor: CursorIcon,
     last_title: String,
     /// The active file, to follow it in the Files tree when it changes.
@@ -483,6 +490,7 @@ impl App {
                 (CLICK_SLOP, CLICK_SLOP),
             ),
             bar_ptrs: crate::ui::BarPointers::new(),
+            update_session: None,
             cursor: CursorIcon::Default,
             last_title: String::new(),
             last_active: None,
@@ -3219,7 +3227,7 @@ pub fn run() -> i32 {
         return check_update();
     }
     if args.install_update {
-        return mdshared_app::updater::install_and_restart(&updater::APP, &updater::fetch);
+        return mdshared_app::updater::install_and_restart_guarded(&updater::APP, &updater::fetch);
     }
     let explicit = std::env::var_os("MDVIEW_SETTINGS").map(PathBuf::from);
     // A shot never touches the user's session; it may use a scratch one named by MDVIEW_SETTINGS.

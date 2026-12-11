@@ -48,7 +48,8 @@ code; mdview supplies its name, manifest address and file names.
 | `bins/mdv-app/src/updater.rs` | `APP`: mdview's name, version, manifest address, engine name and installed-apps key |
 | `bins/mdv-app/src/workspace.rs` ("updates") | Holds the `Updates`, remembers the time of the last look in the session |
 | `bins/mdv-app/src/page.rs` `draw_update_bar`, `overlays.rs` (About) | Where the bar and the two buttons are placed and hit |
-| `bins/mdv-app/src/app/commands.rs` | The threads (`mdview-update`) and their `Wake::Update` answers; `restart_into_update` sets `App::restart` and exit, and `run()` starts the new file after the window is dropped |
+| `bins/mdv-app/src/app/commands.rs` | The threads (`mdview-update`) and their `Wake::Update` and `Wake::Installed` answers; `App::update_session` (the guarded session, below); `restart_into_update` sets `App::restart` and exit, and `run()` starts the new file after the window is dropped |
+| shared `mdshared-app/src/updater/guarded.rs` | `Guarded`, the updater's session for one process (from the 1.4.0 code on): made once from `installed_files`, it takes the installation's lock for every write (launch clean-up, Update, `--install-update`) and installs only over the installation the process started from. Its refusals (`InstallError::Busy`, `InstallerRequired`, `InstallationChanged`) are said in mdview's words (`updater::refusal`) |
 
 ## Manifest
 
@@ -107,6 +108,21 @@ TLS to GitHub. A download that does not match its hash is discarded and nothing 
 
 A window of the old version that is still open when a second update arrives keeps `mdview.exe.old`
 locked; that update fails cleanly and can be tried again once the old window is closed.
+
+**The guarded session (from the 1.4.0 code on, toolkit CS19).** Each mdview process makes one
+`updater::Guarded` the first time it needs it (at launch for a window with a session, else at
+Update) and keeps it. On Windows it notes the identity of the installed `mdview.exe`; the
+launch clean-up, Update and `--install-update` then work under one lock file beside the
+executable (`mdview.exe.lck`), and check the identity again under it before staging. So two
+mdview windows cannot stage over each other, and a window older than the installation (another
+window updated it, or it was reinstalled) installs nothing. What the reader is told: "Another
+mdview is installing an update. Try again in a moment.", "This copy of mdview cannot update
+itself. Run the mdview installer to update it." (the account cannot write the lock), "mdview was
+updated or reinstalled since this window opened. Close and reopen mdview to update."; the
+update stays offered. A clean-up that finds the installation busy or changed leaves its
+leftovers for a later launch. On macOS the session compares the `.app` bundle the same way; on
+Linux the AppImage updater checks the running image as before. Not run here: a real update
+under the guarded session (the tests feed the window its typed answers).
 
 ## Publishing a release
 
