@@ -2800,12 +2800,12 @@ fn shot(mut app: App, path: &Path) -> i32 {
         app.ws.confirm(text);
         app.compose();
     }
-    // The row to turn is focused first, its page drawn at rest.
+    // The row to turn (or only to focus) is focused first, its page drawn at rest.
     let flip = app.args.flip_setting;
-    if let Some(id) = flip {
+    if let Some(id) = flip.or(app.args.focus_setting) {
         let focused = (app.ui.settings.as_mut()).is_some_and(|f| f.focus_row(id));
         if !focused {
-            eprintln!("mdview: no setting {id} to turn in the settings dialog");
+            eprintln!("mdview: no setting {id} to focus in the settings dialog");
             return 2;
         }
         app.full = true;

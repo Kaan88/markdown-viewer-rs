@@ -11,6 +11,59 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
+
+The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the
+toolkit's `main` on 2026-12-11 (merge of #357; 929 commits, toolkit PRs #118 to #357), in every
+place it is pinned: the seven keys of `bins/mdv-app/Cargo.toml` and the three of
+`bins/mdv-bench/Cargo.toml`. The winit and softbuffer forks stay at `62fa727` and `dd18fec`: the
+head of `Kaan88/winit` `md-0.30.13` is still `62fa727` (the toolkit's `docs/LINUX.md` names an
+older `89ace86`; mdedit pins `62fa727` too). Phase 1, item 1 of mdedit's
+`docs/work-plan-2026-12.md`, beside mdedit's own move (mdedit PR #32, to `0251158`; between the
+two only CI and the advisory bumps of `serde_json` and `url` in the toolkit's own lockfile).
+
+**Decision (the work plan, 2026-12-11): move the pin and adopt nothing new.** The pieces that fit
+are listed in `docs/toolkit-suggestions-2026-12.md` (its 2026-12-11 section) and are the next item.
+
+- **No deprecation warning and no break.** Every `#[deprecated]` item is from 2026-11-28, already
+  in `7613c96`, and mdview uses none (it moved to the replacements in 1.2.2). The build and
+  clippy at `-D warnings` gave no warning; no `allow` was added.
+- **`Cargo.lock`**, every change following an exact pin in the toolkit: `image-webp` 0.2.4 to
+  0.2.5, `regex-syntax` 0.8.11 to 0.8.12, `notify` 8.2.1 to 9.0.0 with `notify-types` 2.3.0 to
+  2.3.1 and `xxhash-rust` 0.8.21 (new), the `ratex-*` math crates 0.1.15 to 0.1.16, and the
+  older copies of `fancy-regex` (0.14 to 0.20.2), `phf*` 0.11 and `rand` 0.8 replaced. Gone:
+  `rust-embed` (3), `mime`, `mime_guess`, `sha2` 0.11 and its helpers (`digest`,
+  `block-buffer`, `crypto-common`, `hybrid-array`, `const-oid`, `cpufeatures`, `typenum`). One
+  package is new: `xxhash-rust`.
+- **Behaviour changes that reach mdview with no call of its own** (toolkit `docs/CHANGES.md`):
+  a settings text row with the keyboard (Page font, Code font) draws an accent border with a
+  2 px inner glow instead of the accent bar at its foot (#169; new shots
+  `settings-font-focus-light`, `-dark`); italic runs in a face without an italic lean (#238;
+  `emoji-light` shows the keycap 1 in italic text leaning); the Windows updater replaces the
+  running exe in one rename (#310), the AppImage is swapped with `RENAME_EXCHANGE` (#311), the
+  macOS bundle is checked, locked and swapped in one step (#120); a cargo-built exe is told by
+  its `CACHEDIR.TAG` (#168, #197); `mdshared-fetch` refuses a plainly local URL before any proxy
+  (#147, Linux and macOS); the AppImage's desktop entry gains `TryExec=` and every entry of ours
+  is rewritten once (#339, `desktop_entry::ensure`); on X11 with `MD_SHADOW=client` a maximized
+  or tiled window clears its margin instead of shading it (#335, `Shadow::paint_frame`); the
+  macOS open-documents handler runs with no lock held (#150); the folder watcher is `notify` 9
+  (#132). Host-only, tray, layers, terminal and pty entries cannot reach the app, which runs its
+  own winit loop.
+- **Shots**: 210 at both pins (`tests/shots.sh`, `shots-check.sh` 158 wanted, 0 bad); 207
+  byte-identical; the three that differ are explained above (`emoji-light`, 167 pixels around the
+  keycap; the two focus shots, the box's border).
+- **Measured** (`docs/measurements/2026-12-11-toolkit-2ce2ec5-against-7613c96.md`, on a busy PC):
+  private memory 26.0 MiB at both pins, no CPU at idle, scroll frame level; the first frame
+  could not be judged on the loaded machine, level between the builds. `mdview.exe` 10,409,984
+  to 11,026,944 bytes (+5.9 %).
+- **New shot flag** `--focus-setting <id>`: Settings with a row focused and left as it is (section
+  3's table; test `a_shot_focuses_the_settings_row_it_names_and_refuses_one_that_is_not_there`).
+- Not verified: a real window by hand; Linux and macOS (CI only); the real updater swaps on any
+  system; whether `updater::tests::a_cargo_build_does_not_update_itself` now passes on cargo 1.100
+  (see "Known gaps"; the toolkit changed `installed_files` in #168 and #197, not tried on 1.100).
+  After merging: the toolkit's `docs/CATALOGUE.md` names mdview at `7613c96`; a pull request
+  there moves it (CLAUDE.md, "Move the pin on purpose", step 5).
+
 ## Release 1.3.0 (2026-11-30, being prepared, not released)
 
 On the owner's word (2026-11-30): "make a new release with directwrite and everything else".
@@ -1945,6 +1998,7 @@ Unset `MDV_ENGINE` for a smoke test of sibling discovery.
 | `--scroll-steps n` | Open a real window, wait until the page is refined, scroll n wheel steps, log timings, exit |
 | `--zoom-diagram N`, `--zoom-level F`, `--zoom-pan X,Y` | Open the N-th diagram (from 1) of the first document in the zoom view, at F device px per raster px (default 1.0, twice the page's size) and panned to X,Y (logical px), for a shot |
 | `--update-bar available\|installing\|installed\|installed-plain` | Show the update bar at that stage with a made-up version, for a shot |
+| `--dialog settings --focus-setting <id>` | Settings with the row of that id (`settings.rs`) focused and left as it is: a text row takes the keyboard, for a shot of its focus look |
 | `--check-update` | Look for a newer version as the app would, print the answer, exit. No window |
 
 ```sh

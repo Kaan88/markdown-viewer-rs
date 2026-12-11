@@ -4479,6 +4479,29 @@ fn a_shot_requiring_a_missing_diagram_does_not_write_a_png() {
 }
 
 #[test]
+fn a_shot_focuses_the_settings_row_it_names_and_refuses_one_that_is_not_there() {
+    let dir = std::env::temp_dir().join(format!("mdview-focus-setting-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let take = |id: u32, name: &str| {
+        let mut a = app(&["showcase.md"]);
+        a.args.scale = Some(1.0);
+        a.args.dialog = Some(crate::args::ShotDialog::Settings);
+        a.args.focus_setting = Some(id);
+        let path = dir.join(name);
+        (shot(a, &path), path.exists())
+    };
+    let page_font = take(crate::settings::PAGE_FONT, "font.png");
+    let missing = take(9999, "missing.png");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        page_font,
+        (0, true),
+        "the Page font row is focused and shot"
+    );
+    assert_eq!(missing, (2, false), "no such row: no shot");
+}
+
+#[test]
 fn a_diagram_click_opens_the_zoom_view_with_the_pages_own_raster() {
     let mut a = app(&["diagrams.md"]);
     let source = a.ws.diagram_source(0).expect("a diagram on the page");
