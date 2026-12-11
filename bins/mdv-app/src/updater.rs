@@ -70,6 +70,64 @@ mod tests {
         assert_eq!(installed_files(), None);
     }
 
+    /// Set in the copy of the test binary that `an_installed_copy_gets_a_session` runs.
+    const INSTALLED_COPY: &str = "MDVIEW_TEST_INSTALLED_COPY";
+
+    /// The copy runs from a plain folder, not under a cargo target: `session()` gives it a
+    /// session. Nothing here is a real install: the copy and the engine's stand-in live in a
+    /// scratch folder that is removed after.
+    #[test]
+    fn an_installed_copy_gets_a_session() {
+        if std::env::var_os(INSTALLED_COPY).is_some() {
+            let files = installed_files().expect("a copy outside cargo's target can update");
+            assert!(
+                files
+                    .app
+                    .canonicalize()
+                    .unwrap_or(files.app.clone())
+                    .starts_with(std::env::var_os(INSTALLED_COPY).unwrap())
+            );
+            match session() {
+                Some(Ok(_)) => {}
+                other => panic!(
+                    "no session for an installed copy: {:?}",
+                    other.map(|r| r.err())
+                ),
+            }
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("mdview-installed-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe_name = format!("mdview{}", std::env::consts::EXE_SUFFIX);
+        std::fs::copy(std::env::current_exe().unwrap(), dir.join(&exe_name)).unwrap();
+        if let Some(engine) = APP.engine {
+            let name = format!("{engine}{}", std::env::consts::EXE_SUFFIX);
+            std::fs::write(dir.join(name), b"engine").unwrap();
+        }
+        for extra in APP.extras {
+            let name = format!("{extra}{}", std::env::consts::EXE_SUFFIX);
+            std::fs::write(dir.join(name), b"extra").unwrap();
+        }
+        let out = std::process::Command::new(dir.join(&exe_name))
+            .args([
+                "--exact",
+                "updater::tests::an_installed_copy_gets_a_session",
+                "--nocapture",
+            ])
+            .env(INSTALLED_COPY, dir.canonicalize().unwrap())
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out.unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// The fetcher's limits are its own now; the renderer's image cache still follows core's.
     #[test]
     fn the_fetcher_and_the_renderer_agree_on_image_limits() {
