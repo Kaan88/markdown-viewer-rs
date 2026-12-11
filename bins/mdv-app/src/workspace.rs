@@ -42,8 +42,8 @@ use mdview_core::links::{LinkAction, classify_link};
 use mdview_core::model::{BlockKind, NONE, ScrollPos};
 use mdview_core::{Document, parse_bytes, tasks};
 use mdview_render::{
-    DARK, DocumentRenderer, Frame, Hit, Jump, LIGHT, Options, PageLayout, Rect, RemoteState,
-    Source, SourceKind, Theme,
+    DARK, DecodedImage, DocumentRenderer, Frame, Hit, ImageHit, Jump, LIGHT, Options, PageLayout,
+    Rect, RemoteState, Source, SourceKind, Theme,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -140,6 +140,9 @@ pub enum Click {
     Task(TaskClick),
     /// A click on a rendered Mermaid diagram: its source, for the zoom view.
     Diagram(String),
+    /// A click on a picture the page drew: the picture, for the zoom view (the list-picture
+    /// cap draws a wide one smaller than its file, so the zoom is the way to see it whole).
+    Picture(ImageHit),
 }
 
 /// What a click on a task-list box came to.
@@ -159,7 +162,7 @@ pub enum TaskClick {
 pub struct Hover {
     /// The link's destination as written.
     pub link: Option<String>,
-    /// A link, footnote mark or `<details>` summary: show the pointing hand.
+    /// A link, footnote mark, `<details>` summary or picture: show the pointing hand.
     pub pointing: bool,
     /// The pointer is on a line of text: show the text cursor. Off it (a margin, the gap
     /// between blocks, a picture) the arrow stays.
@@ -595,6 +598,9 @@ struct Press {
     task: Option<u32>,
     /// The rendered formula or diagram the press landed on.
     source: Option<Source>,
+    /// The picture the press landed on (a picture drawn inline in its line, or one floated
+    /// to a side of its paragraph), with whether the list-picture cap drew it smaller.
+    image: Option<ImageHit>,
     moved: bool,
 }
 
@@ -687,13 +693,19 @@ impl Workspace {
     fn starting(saved: Session, session_path: Option<PathBuf>, background: bool) -> Workspace {
         #[cfg(test)]
         crate::test_engine::require_engine();
+        // Pictures inside list items draw no wider than the item's text, at most 400 px
+        // (the toolkit's list pictures): a screenshot pasted under a bullet no longer
+        // fills the item. A smaller picture, a top-level picture, a diagram, a formula
+        // and a floated picture draw as they did.
+        let mut renderer = DocumentRenderer::new();
+        renderer.set_list_picture_cap(true);
         let mut ws = Workspace {
             back: Vec::new(),
             forward: Vec::new(),
             tabs: Vec::new(),
             labels: Vec::new(),
             active: None,
-            renderer: DocumentRenderer::new(),
+            renderer,
             recents: saved.recent.clone(),
             choice: saved.theme,
             system_dark: false,
@@ -3054,7 +3066,8 @@ impl Workspace {
                 || hit.footnote.is_some()
                 || hit.details.is_some()
                 || hit.task.is_some()
-                || hit.source.is_some_and(|s| s.kind == SourceKind::Diagram),
+                || hit.source.is_some_and(|s| s.kind == SourceKind::Diagram)
+                || hit.image.is_some(),
             text: hit.on_text,
             code: hit.code.map(|c| c.start),
             preview: self.preview_target(&hit),
@@ -3236,9 +3249,44 @@ impl Workspace {
     pub fn diagram_raster(
         &mut self,
         source: &str,
-    ) -> Option<std::rc::Rc<mdview_render::DecodedImage>> {
+    ) -> Option<std::rc::Rc<DecodedImage>> {
         self.ensure_layout();
         self.renderer.diagram_raster(source)
+    }
+
+    /// The decoded pixels of the picture a [`Hit::image`] names, whole: full size, as the
+    /// file decoded, whatever box the page drew it in — what the zoom view shows when the
+    /// reader clicks a picture. `None` when the pixels are not to be had (a remote picture
+    /// gone, or one that has not arrived).
+    pub fn image_pixels(&mut self, id: u32) -> Option<std::rc::Rc<DecodedImage>> {
+        self.ensure_layout();
+        self.renderer.image_pixels(id)
+    }
+
+    /// The `n`-th (from 1) picture drawn on the showing page, found by walking it for the
+    /// hits that name one: what `--zoom-picture` opens. `None` when the page shows fewer
+    /// pictures than `n`.
+    pub fn nth_picture_hit(&mut self, n: usize) -> Option<ImageHit> {
+        let viewport = self.viewport.as_ref()?;
+        let (w, h) = (viewport.width as f32, viewport.height as f32);
+        let mut seen: Vec<u32> = Vec::new();
+        let mut y = 2.0;
+        while y < h {
+            let mut x = 2.0;
+            while x < w {
+                if let Some(image) = self.hit(x, y).and_then(|hit| hit.image)
+                    && seen.last() != Some(&image.id)
+                {
+                    seen.push(image.id);
+                    if seen.len() == n {
+                        return Some(image);
+                    }
+                }
+                x += 4.0;
+            }
+            y += 3.0;
+        }
+        None
     }
 
     /// The destination of link `index` in the active document, as written; a wiki-link's
@@ -3281,6 +3329,7 @@ impl Workspace {
             details: hit.details.filter(|_| !multi),
             task: hit.task.filter(|_| !multi),
             source: hit.source.filter(|_| !multi),
+            image: hit.image.filter(|_| !multi),
             moved: multi,
         });
         self.dirty = true;
@@ -3354,6 +3403,10 @@ impl Workspace {
             if !text.is_empty() {
                 return Click::Diagram(text);
             }
+        }
+        if let Some(image) = press.image {
+            self.clear_selection();
+            return Click::Picture(image);
         }
         self.clear_selection();
         Click::Deselected
@@ -6404,6 +6457,89 @@ A line of text here.
         // The page's own raster is there for the view, at twice the device scale.
         let raster = ws.diagram_raster("graph TD\n  A --> B").expect("drawn");
         assert!(raster.width > 0 && raster.height > 0);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture inside a list item draws capped — no wider than the smaller of the item's
+    /// text and 400 px, its shape kept — and a click on it names the picture and gives the
+    /// file's pixels whole (the toolkit's list pictures, #366). The cap is mdview's opt-in:
+    /// with `set_list_picture_cap(true)` undone the box is the item's whole text width and
+    /// the click still names the picture (`capped: false`); with the click wiring undone the
+    /// release is not a `Click::Picture`.
+    #[test]
+    fn a_picture_in_a_list_item_is_drawn_capped_and_a_click_gives_it_whole() {
+        let dir = temp_dir("list-picture");
+        let asset =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/wide.png");
+        std::fs::copy(&asset, dir.join("wide.png")).unwrap();
+        let path = write(
+            &dir,
+            "a.md",
+            "- A bullet with a screenshot under it:\n\n  ![The window, wide](wide.png)\n",
+        );
+        let mut ws = workspace();
+        ws.open(&path).unwrap();
+        ws.paint(800, 600, 1.0).unwrap();
+        let hit = ws
+            .nth_picture_hit(1)
+            .expect("the picture is drawn on the page");
+        assert!(hit.capped, "the cap drew it smaller than its file");
+
+        // A point on the picture, then its box by the hits that name it: walking out from
+        // the point ends where the box does, to the pixel.
+        let mut at = None;
+        'page: for y in (2..600).step_by(3) {
+            for x in (2..800).step_by(4) {
+                if ws.hit(x as f32, y as f32).and_then(|h| h.image).is_some() {
+                    at = Some((x as f32, y as f32));
+                    break 'page;
+                }
+            }
+        }
+        let (px, py) = at.expect("the picture is under some point");
+        let walk = |ws: &mut Workspace, from: (f32, f32), dx: f32, dy: f32| -> f32 {
+            let mut at = from;
+            while ws.hit(at.0 + dx, at.1 + dy).and_then(|h| h.image).is_some() {
+                at = (at.0 + dx, at.1 + dy);
+            }
+            if dx < 0.0 {
+                at.0
+            } else if dx > 0.0 {
+                at.0 + 1.0
+            } else if dy < 0.0 {
+                at.1
+            } else {
+                at.1 + 1.0
+            }
+        };
+        let left = walk(&mut ws, (px, py), -1.0, 0.0);
+        let right = walk(&mut ws, (px, py), 1.0, 0.0);
+        let w = right - left;
+        assert!(
+            (398.0..=402.0).contains(&w),
+            "the cap is 400 logical px at scale 1, the box is {w} px"
+        );
+        let top = walk(&mut ws, (px, py), 0.0, -1.0);
+        let bottom = walk(&mut ws, (px, py), 0.0, 1.0);
+        let h = bottom - top;
+        assert!(
+            (222.0..=228.0).contains(&h),
+            "1600x900 keeps its shape (225 at 400 wide), the box is {h} px"
+        );
+
+        // The pointer says it opens, and a click hands the picture over; the pixels are
+        // the file's, whole.
+        let (cx, cy) = (left + w / 2.0, top + h / 2.0);
+        let on = ws.hit(cx, cy).and_then(|h| h.image).expect("on the box");
+        assert_eq!(on.id, hit.id);
+        assert!(ws.hover(cx, cy).pointing);
+        assert!(ws.pointer_press(cx, cy, 1));
+        let Click::Picture(clicked) = ws.pointer_release() else {
+            panic!("a click on the picture names it");
+        };
+        assert_eq!(clicked.id, hit.id);
+        let whole = ws.image_pixels(clicked.id).expect("the file's pixels");
+        assert_eq!((whole.width, whole.height), (1600, 900));
         _ = std::fs::remove_dir_all(&dir);
     }
 

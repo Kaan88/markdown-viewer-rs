@@ -4501,6 +4501,22 @@ fn a_shot_requiring_a_missing_diagram_does_not_write_a_png() {
     assert!(!wrote);
 }
 
+/// The same for a picture: a page with no picture on it, no PNG, and the shot refused.
+#[test]
+fn a_shot_requiring_a_missing_picture_does_not_write_a_png() {
+    let mut a = app(&["tables.md"]);
+    a.args.scale = Some(1.0);
+    a.args.zoom_picture = Some(1);
+    let dir = std::env::temp_dir().join(format!("mdview-missing-picture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shot.png");
+    let status = shot(a, &path);
+    let wrote = path.exists();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(status, 2);
+    assert!(!wrote);
+}
+
 #[test]
 fn a_shot_focuses_the_settings_row_it_names_and_refuses_one_that_is_not_there() {
     let dir = std::env::temp_dir().join(format!("mdview-focus-setting-{}", std::process::id()));
@@ -4563,6 +4579,23 @@ fn a_diagram_click_opens_the_zoom_view_with_the_pages_own_raster() {
         (raster.width, raster.height)
     );
     assert_eq!(view.zoom, 1.0);
+}
+
+/// A click on a picture of the page opens the zoom view with the picture whole: the file's
+/// own raster, whatever box the page drew it in (the list-picture cap had drawn this one at
+/// 400 px of its 1600). The undo is the `Click::Picture` arm gone: no zoom view opens.
+#[test]
+fn a_picture_click_opens_the_zoom_view_with_the_picture_whole() {
+    let mut a = app(&["list-pictures.md"]);
+    let image = a.ws.nth_picture_hit(1).expect("the capped picture on the page");
+    assert!(image.capped, "the list-picture cap drew it smaller");
+    a.handle_click(Click::Picture(image));
+    a.compose();
+    let view = a.ui.zoom.as_ref().expect("the zoom view opened");
+    assert_eq!((view.image.width, view.image.height), (1600, 900));
+    a.close_zoom();
+    a.compose();
+    assert!(a.ui.zoom.is_none());
 }
 
 /// A file read slowly on its worker: the window opens its tab at once, goes on handling input

@@ -962,6 +962,7 @@ impl App {
                 self.open_dialog(DialogKind::AllowEdit);
             }
             Click::Diagram(source) => self.open_zoom(source),
+            Click::Picture(image) => self.open_picture(image),
             _ => {}
         }
     }

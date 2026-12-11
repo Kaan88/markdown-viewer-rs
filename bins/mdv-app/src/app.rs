@@ -2865,11 +2865,25 @@ fn shot(mut app: App, path: &Path) -> i32 {
     } else {
         None
     };
-    // The diagram zoom view, at the size and place the arguments ask for.
-    if let Some(n) = app.args.zoom_diagram {
-        if !app.open_zoom_nth(n) {
+    // The zoom view (a diagram or a picture of the page), at the size and place the
+    // arguments ask for.
+    if app.args.zoom_diagram.is_some() || app.args.zoom_picture.is_some() {
+        if let Some(n) = app.args.zoom_diagram
+            && !app.open_zoom_nth(n)
+        {
             eprintln!("mdview: could not render diagram {n}");
             return 2;
+        }
+        if let Some(n) = app.args.zoom_picture {
+            let Some(picture) = app.ws.nth_picture_hit(n) else {
+                eprintln!("mdview: could not find picture {n}");
+                return 2;
+            };
+            app.open_picture(picture);
+            if app.ui.zoom.is_none() {
+                eprintln!("mdview: could not load picture {n}");
+                return 2;
+            }
         }
         let area = app.zoom_area();
         if let Some(view) = app.ui.zoom.as_mut() {

@@ -538,6 +538,18 @@ impl App {
         self.show_zoom(image);
     }
 
+    /// Opens a picture of the page at a reading size, over the whole window: the click on
+    /// a picture, whatever box the page drew it in. A remote picture that has not arrived,
+    /// or one the store let go of, says so instead.
+    pub(super) fn open_picture(&mut self, picture: mdview_render::ImageHit) {
+        let Some(image) = self.ws.image_pixels(picture.id) else {
+            self.ws.set_status("The picture could not be loaded");
+            self.redraw();
+            return;
+        };
+        self.show_zoom(image);
+    }
+
     /// The zoom view with a raster already in hand.
     pub(super) fn show_zoom(&mut self, image: Rc<mdview_render::DecodedImage>) {
         let area = self.zoom_area();
