@@ -155,6 +155,9 @@ pub enum Wake {
     Library(crate::notes::Found),
     /// The notes library's times were read on their thread (`notes.rs`).
     LibraryTimes,
+    /// The library's log of opens could not be written by its worker (`record_open`):
+    /// the text says why, for the status strip.
+    LibraryLog(String),
     /// The workspace opened a tab of, or wrote, a file the notes library lists.
     Note(crate::workspace::NoteEvent),
     /// A file was read and parsed on its worker (`workspace/load.rs`).

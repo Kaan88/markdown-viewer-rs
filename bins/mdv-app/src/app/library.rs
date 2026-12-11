@@ -83,7 +83,10 @@ impl App {
     /// library's folder (`opened.ini`, shared with mdedit) and the times know it at once, so
     /// the "Last opened" sort shows it. The log is written on a worker: it reads, writes and
     /// fsyncs (4 to 5 ms), and an open needs none of that on the window's thread. A file the
-    /// library does not list writes nothing, so the log holds only notes.
+    /// library does not list writes nothing, so the log holds only notes. A log that cannot
+    /// be written — its file is not the library apps' own (the toolkit's F17: it is left as
+    /// it is, not replaced), or the folder refused — comes back as [`Wake::LibraryLog`] and
+    /// the strip says so; the open itself stands.
     pub(super) fn note_opened(&mut self, path: &Path) {
         let Some(library) = self.ui.notes.library().cloned() else {
             return;
@@ -93,8 +96,14 @@ impl App {
         };
         let (dir, note) = (library.dir.clone(), entry.path.clone());
         let now = SystemTime::now();
+        let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let _ = mdshared_app::library::times::record_open(&dir, &note, now);
+            if let Err(why) = mdshared_app::library::times::record_open(&dir, &note, now) {
+                let text = crate::notes::open_not_logged(&why);
+                if let Some(proxy) = proxy {
+                    proxy.send_event(Wake::LibraryLog(text));
+                }
+            }
         });
         self.ui.notes.opened(&entry.path, now);
     }

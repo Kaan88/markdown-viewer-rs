@@ -500,6 +500,42 @@ fn an_open_of_a_listed_note_is_written_to_the_librarys_log() {
     let _ = root;
 }
 
+/// The log's file is not the library apps' own: the open is not logged, the file is left
+/// byte for byte, and the status strip says so (the toolkit's F17; the worker's refusal
+/// comes back as `Wake::LibraryLog` through the loop's proxy — the test's channel, as a
+/// window's loop has its proxy). With the wake undone — the worker's `let _` of before —
+/// nothing reaches the strip and the test fails on the receiver.
+#[test]
+fn a_foreign_opened_ini_is_left_as_it_is_and_the_strip_says_so() {
+    use std::sync::mpsc::channel;
+    let (root, lib, _) = library("opened-foreign", 1);
+    let foreign = "someone else's file\n";
+    std::fs::write(lib.join("opened.ini"), foreign).unwrap();
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    click(&mut a, Hit::PaneFace(1));
+    // A tab open of a listed note: the window's half puts it in the times at once, and its
+    // worker writes the log — which here it cannot.
+    let budget = lib.join("Personal/Budget.md");
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(budget)));
+    let why = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the worker told the window");
+    a.woken(why);
+    assert_eq!(
+        status(&a),
+        "The open was not logged: opened.ini was not written by mdview or mdedit, so it \
+         was left as it is."
+    );
+    assert_eq!(
+        std::fs::read_to_string(lib.join("opened.ini")).unwrap(),
+        foreign,
+        "not replaced"
+    );
+    let _ = root;
+}
+
 /// A file the library does not list is recorded nowhere: the window's handler writes no log
 /// and keeps no time for it (only notes go in the log).
 #[test]
@@ -655,7 +691,8 @@ fn a_note_drags_to_another_place_in_its_group() {
 
 /// A note dragged into another group: the new place is written first and the old line goes
 /// second, so that whatever goes wrong the note is listed somewhere. Only the note's line
-/// moves; the rest of both files is what it was.
+/// moves — as it was written, brackets included (F5) — and the rest of both files is what
+/// it was.
 #[test]
 fn a_note_drags_into_another_group() {
     let (_, lib) = drag_library("drag-across");
@@ -669,9 +706,55 @@ fn a_note_drags_into_another_group() {
     );
     assert_eq!(
         std::fs::read_to_string(lib.join("zzz.md")).unwrap(),
-        "# Kappa\n\n- [Alpha note](a/Alpha.md)\n- [Mu note](<m/Mu.md>)\n",
-        "the new place first, above Mu, the link relative to the library"
+        "# Kappa\n\n- [Alpha note](<a/Alpha.md>)\n- [Mu note](<m/Mu.md>)\n",
+        "the new place first, above Mu, the link as it was written"
     );
+}
+
+/// A note whose link is written in a form the rebuild changed keeps it exactly as written
+/// when it drags to another group (the toolkit's F5): `%20` stays `%20`, the `<>` around a
+/// target stay, and a drop at a section's (or a group's own notes') end writes it as
+/// written too. With the change undone — the line rebuilt from the title and the path,
+/// `add_note_before` / `add_note_in_group` — the `%20` came back as a space in `<>`.
+#[test]
+fn a_note_dragged_to_another_group_keeps_its_link_as_written() {
+    let root = scratch("drag-written");
+    let lib = root.join("library");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("aaa.md"),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [My Plan](<a/My%20Plan.md>)\n",
+    )
+    .unwrap();
+    std::fs::write(lib.join("zzz.md"), "# Kappa\n\n- [Mu note](<m/Mu.md>)\n").unwrap();
+    std::fs::create_dir_all(lib.join("a")).unwrap();
+    std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+    std::fs::write(lib.join("a/My Plan.md"), "# My Plan\n").unwrap();
+    std::fs::create_dir_all(lib.join("m")).unwrap();
+    std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // My Plan down one and a half rows: into Kappa's group, above Mu.
+    drag(&mut a, "My Plan", 50.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("zzz.md")).unwrap(),
+        "# Kappa\n\n- [My Plan](<a/My%20Plan.md>)\n- [Mu note](<m/Mu.md>)\n",
+        "the link as it was written, not rebuilt"
+    );
+    assert_eq!(
+        std::fs::read_to_string(lib.join("aaa.md")).unwrap(),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n",
+        "the old line goes, the rest of the file as it was"
+    );
+    // Beta after it, past Mu's bottom half: the end of the group's own notes, as written
+    // again.
+    drag(&mut a, "Beta note", 96.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("zzz.md")).unwrap(),
+        "# Kappa\n\n- [My Plan](<a/My%20Plan.md>)\n- [Mu note](<m/Mu.md>)\n- [Beta note](<a/Beta.md>)\n",
+        "the note at the section's end, its link as written"
+    );
+    let _ = root;
 }
 
 /// A group header drags below another group: `Order::move_group` puts it there, `library.ini`

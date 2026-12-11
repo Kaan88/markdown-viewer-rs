@@ -1242,6 +1242,7 @@ impl App {
                     self.redraw();
                 }
             }
+            Wake::LibraryLog(why) => self.ws.set_status(&why),
             Wake::Note(event) => match event {
                 crate::workspace::NoteEvent::Opened(path) => self.note_opened(&path),
                 crate::workspace::NoteEvent::Saved(path) => self.ui.notes.saved(&path),
