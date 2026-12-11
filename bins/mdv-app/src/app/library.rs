@@ -174,7 +174,7 @@ impl App {
             })
             .collect();
         let menu = Menu::new(items, x.max(8.0), y.max(8.0), false);
-        self.ui.popup = Some(Popup::new(PopupKind::Library, menu));
+        self.show_popup(Popup::new(PopupKind::Library, menu));
         self.ui.tips.hide();
     }
 

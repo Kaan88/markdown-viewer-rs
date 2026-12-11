@@ -86,6 +86,10 @@ shot menu-tab --dark --menu tab "$fx/showcase.md" "$fx/tables.md"
 shot menu-tab-light --light --menu tab "$fx/showcase.md" "$fx/tables.md"
 shot menu-page --light --menu page "$fx/showcase.md"
 shot menu-find --light --find the --menu find "$fx/showcase.md"
+# Menus are frosted (toolkit #349): the page's context menu over a heading and a table, the text
+# under it blurred and tinted, in both themes.
+shot menu-frosted-light --light --size 1000x700 --menu page "$fx/everything.md"
+shot menu-frosted-dark --dark --size 1000x700 --menu page "$fx/everything.md"
 # The main menu 21 ms into its fade-in, about half there and 3 px above its place (the only
 # shots that move: --menu-at runs the motion on a clock set by hand).
 shot menu-main-fading-light --light --menu main --menu-at 21 "$fx/showcase.md"

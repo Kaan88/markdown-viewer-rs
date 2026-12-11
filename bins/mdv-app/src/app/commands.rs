@@ -483,7 +483,7 @@ impl App {
         if self.mods.alt {
             popup.show_access();
         }
-        self.ui.popup = Some(popup);
+        self.show_popup(popup);
         self.ui.tips.hide();
     }
 

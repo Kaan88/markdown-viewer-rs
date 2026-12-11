@@ -592,6 +592,14 @@ impl App {
         }
     }
 
+    /// Opens `popup` as the window's menu. Its menus are frosted unless the system's contrast
+    /// theme is on, when they are the toolkit's opaque ones (asked once per opening; on Linux
+    /// the answer is false without asking, `platform::system_high_contrast`).
+    pub(super) fn show_popup(&mut self, mut popup: Popup) {
+        popup.set_high_contrast(self.high_contrast());
+        self.ui.popup = Some(popup);
+    }
+
     pub(super) fn right_press(&mut self) {
         // The list of slides: its box's edit menu.
         if let Some(show) = self.ui.present.as_mut()
@@ -618,7 +626,7 @@ impl App {
         self.ui.popup = None;
         match self.hit_at(x, y) {
             Some(Hit::Tab(i) | Hit::TabClose(i)) => {
-                self.ui.popup = Some(Popup::new(
+                self.show_popup(Popup::new(
                     PopupKind::Tab(i),
                     overlays::tab_menu(&self.ws, i, self.ui.notes.available, x, y + 2.0),
                 ));
@@ -632,7 +640,7 @@ impl App {
                         .ws
                         .active_tab()
                         .is_some_and(|t| !t.is_untitled() && !t.is_missing());
-                self.ui.popup = Some(Popup::new(
+                self.show_popup(Popup::new(
                     PopupKind::Page,
                     overlays::page_menu(&ctx, library, x + 2.0, y + 2.0),
                 ));
@@ -643,7 +651,7 @@ impl App {
                 self.ui.find_focused = true;
                 self.caret_reset();
                 let find = &self.ui.find;
-                self.ui.popup = Some(Popup::new(
+                self.show_popup(Popup::new(
                     PopupKind::Find,
                     overlays::find_menu(!find.is_empty(), find.has_selection(), x + 2.0, y + 2.0),
                 ));

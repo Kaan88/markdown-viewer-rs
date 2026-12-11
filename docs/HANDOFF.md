@@ -40,6 +40,56 @@ on 2026-12-11 (merge of #359), in the seven keys of `bins/mdv-app/Cargo.toml` an
 - **Shots**: all 212 PNGs of `tests/shots.sh` byte-identical between the two pins
   (`shots-check.sh`: 160 wanted, 0 bad).
 
+### Frosted menus (toolkit #349)
+
+Every menu of the window (the main menu and its Open recent, the tab, page, find-box and
+library-group menus: everything opened as a `ui::Popup`) is drawn in `ui::menu_look()`, the
+toolkit's rounded look with `glass = Some(menu::Glass::DEFAULT)`: its fill is the page under it,
+blurred (16 px) and tinted with the palette's popup colour by at least 0.40, more where the text
+needs it. The toolkit's own menus inside its screens (the palette's and the list of slides' edit
+menus, the Settings dropdowns) are not the app's to style and stay opaque.
+
+- **When the copy is taken again.** The menu takes its blurred copy once when it opens and lays
+  it down on later frames. `App::paint_frame` calls `Popup::under_changed` when a region whose
+  own state changed (its signature, the workspace's dirty flag, a turning chevron, a resize, a
+  theme fade) lies within the menu's reach (`Popup::glass_reach`: its presence bounds and three
+  blur radii and the copy's 8 px beyond). A region redrawn only to clean it under a changed menu
+  (the lit row moved) is not a change under the menu, so a pointer moving over the rows takes no
+  new copy. The app draws a cascade's menus one by one (for their own entrances), so it does what
+  the toolkit's cascade draw would: the submenu takes a new copy when what its parent draws
+  changed (`ui::parents_sig`: place, lit row, scroll, access keys, presence) or a hover fill is
+  fading.
+- **High contrast keeps solid menus.** The toolkit makes a menu opaque only when it is told the
+  contrast theme is on (`Menu::set_high_contrast`); mdview never told its menus before. Now
+  `App::show_popup`, which every opening goes through, passes `App::high_contrast()`: the menu is
+  opaque, and its lit row is the contrast theme's Highlight, as in Settings. The read is
+  `platform::system_high_contrast`, false on Linux without asking. A still run (shots, tests)
+  reads false, so every menu shot is frosted.
+- **Not applicable:** `MenuStrip::joined` (no menu bar); a composition layer's slot (mdview runs
+  its own winit loop and has no layers, so a menu is never over one).
+- **Cost** (`menu_glass_tests::menu_opening_frame_cost`, release, 1280x800 logical, the whole
+  frame with the page under the menu, medians of 41 openings; the PC was busy, CPU at about
+  90 % with other sessions' builds):
+
+  | | opening frame, opaque | opening frame, frosted | a later frame (lit row moved) |
+  |---|---|---|---|
+  | page menu, scale 1 | 0.66 ms | 1.19 ms | 0.60 ms |
+  | main menu, scale 1 | 1.91 ms | 3.81 ms | 1.92 ms |
+  | page menu, scale 1.5 | 1.49 ms | 2.72 ms | 1.42 ms |
+  | main menu, scale 1.5 | 4.49 ms | 8.31 ms | 4.31 ms |
+
+  Frosting adds 0.5 to 1.9 ms at scale 1 and 1.2 to 3.8 ms at 1.5 to the one frame that opens a
+  menu (and to a frame after `under_changed`); later frames cost what they did. Against the 4 ms
+  of a scroll frame: the main menu's opening frame is 3.8 ms at scale 1 and 8.3 ms at 1.5 (4.5 ms
+  opaque there already). It is one frame per opening, not a scroll frame; nothing is added to a
+  frame with no menu open, nor to the launch.
+- **Tests** (`app/menu_glass_tests.rs`): one copy at opening and none while the lit row moves,
+  a new one when the page under it is drawn anew; opaque under the contrast theme; a submenu's
+  new copy when its parent's lit row moves. Each fails with its fix undone (checked).
+- **Shots**: the 25 menu shots move (the fill under each menu); new `menu-frosted-light` and
+  `-dark`, the page menu over a heading and a table of `everything.md`, the text blurred under it
+  (looked at, both themes).
+
 ## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
 
 The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the

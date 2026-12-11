@@ -60,3 +60,7 @@ The app now pins toolkit main 2ce2ec5 (merge of #357, 2026-12-11; `bins/mdv-app/
 Not on main, so not in the pin: frosted menus (`menu::Glass`, `gfx::Blurred`) and a menu bar joined to its open menu (`MenuStrip::joined`) are toolkit PR #349, still a draft on 2026-12-11. The menu bar itself (`menu_strip`, #343, on main at 0251158) has no place until the app wants a bar of titles in place of its main menu button.
 
 Considered and not suggested at this pin: `window_state::Saver` and `restore_place` (W12; the app saves its place from `WindowEvent::Moved` into its own session at `app.rs:2386` and restores it with its own clamp, `app.rs:2242`, and the host's `Event::Moved` is not reachable from the app's own loop); `Gfx::has_system_icon` and `Painter::system_icon` (#344; the app's icons already come from the shared glyph set, which uses Segoe Fluent Icons on Windows); `autostart` and `single_local` (#326; a viewer has no reason to start with the system, and its single instance works on every system through `single`); `Form::with_two_columns` and `category_pages` (#345, #312; Settings is the paged dialog); the layers, child windows, `live_picture`, the table column chooser, segment underlines and the tray changes, for which the app has no matching code.
+
+## Adopted (branch `feat/toolkit-pieces`, toolkit pin ce0a195, 2026-12-11)
+
+- **Frosted menus** (`menu::Glass`, #349): adopted for every menu the app opens (`ui::menu_look`, `Popup::under_changed`, `Popup::set_high_contrast`). `MenuStrip::joined` has no place (no menu bar).

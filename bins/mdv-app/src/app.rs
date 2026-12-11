@@ -62,6 +62,8 @@ mod input;
 mod library;
 #[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod menu_glass_tests;
 mod modal;
 #[cfg(test)]
 mod motion_tests;
@@ -1321,6 +1323,19 @@ impl App {
                     .is_some_and(|rr| under.iter().any(|b| overlaps(*b, rr)))
         });
         let draw_overlays = !bounds.is_empty() && (overlay_changed || any_under_dirty || self.full);
+        // A frosted menu lays down the blurred copy it took when it opened: content drawn anew
+        // where its blur reads (a region whose own state changed, not one redrawn only because
+        // the menu over it changed) is a new picture under it, and it takes a new copy.
+        if let Some(popup) = self.ui.popup.as_mut() {
+            let reach = popup.glass_reach();
+            let changed = self.full
+                || REGIONS.iter().any(|&r| {
+                    dirty[r.index()] && self.areas.region(r).is_some_and(|rr| overlaps(rr, reach))
+                });
+            if changed {
+                popup.under_changed();
+            }
+        }
         if overlay_changed || any_under_dirty {
             for r in REGIONS {
                 if let Some(rr) = self.areas.region(r)
@@ -1444,7 +1459,7 @@ impl App {
                     // At rest (1) each is `draw_in`, pixel for pixel; the hover fill of a row
                     // fades in on the row the pointer or the keys reach (`draw_in_animated`).
                     self.anim.group(crate::motion::MENUS);
-                    popup.draw(c.p, &pal, room, self.menu_t, &mut self.anim);
+                    popup.draw(c.p, &pal, room, self.menu_t, menus_moving, &mut self.anim);
                     self.anim.ungroup();
                     menus_drawn = true;
                 }
