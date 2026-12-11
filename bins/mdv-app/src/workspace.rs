@@ -268,6 +268,9 @@ impl NoteAction {
 /// [`Workspace::set_note_events`] names, on the thread that did it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoteEvent {
+    /// A tab opened the file (`open`): the library's log of opens writes it down, so the
+    /// "Last opened" sort shows it at once.
+    Opened(PathBuf),
     /// The workspace wrote the file (a task box ticked): the library's times look at it
     /// again, so its age is what the file is now.
     Saved(PathBuf),
@@ -1086,6 +1089,8 @@ impl Workspace {
             }
         }
         self.tabs.push(tab);
+        // The library's log of opens writes the open down (the window keeps the times right).
+        self.note_event(NoteEvent::Opened(path.clone()));
         // macOS: the Dock icon's menu and Recent Items list it too.
         note_native_recent(&path);
         self.recents.add(path);
@@ -1961,8 +1966,9 @@ impl Workspace {
         self.library_offered = on;
     }
 
-    /// Tells the window when the workspace writes a file, so it can keep the notes library's
-    /// times right. Only a write of the reader's yes reaches it (a task box ticked).
+    /// Tells the window when the workspace opens a tab or writes a file, so it can keep the
+    /// notes library's "last opened" and ages right. Only a write of the reader's yes reaches
+    /// it (a task box ticked); opens are all told.
     pub fn set_note_events(&mut self, sink: impl Fn(NoteEvent) + Send + Sync + 'static) {
         self.note_events = Some(Arc::new(sink));
     }

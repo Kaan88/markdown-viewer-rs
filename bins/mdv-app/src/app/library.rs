@@ -6,6 +6,8 @@ use crate::menu::{Item, Menu};
 use crate::notes::{MISSING, Pending};
 use crate::ui::{Act, DialogKind, Hit, Popup, PopupKind};
 use mdshared_app::library::order::Sort;
+use mdshared_app::library::tree;
+use std::time::SystemTime;
 
 impl App {
     /// Looks for the notes library on a helper thread: mdedit's settings file is read and the
@@ -75,6 +77,26 @@ impl App {
     /// The Refresh button: the library is read again.
     pub(super) fn notes_refresh(&mut self) {
         self.ui.notes.load();
+    }
+
+    /// A tab opened `path`: when the library lists it, its open goes in the log of the
+    /// library's folder (`opened.ini`, shared with mdedit) and the times know it at once, so
+    /// the "Last opened" sort shows it. The log is written on a worker: it reads, writes and
+    /// fsyncs (4 to 5 ms), and an open needs none of that on the window's thread. A file the
+    /// library does not list writes nothing, so the log holds only notes.
+    pub(super) fn note_opened(&mut self, path: &Path) {
+        let Some(library) = self.ui.notes.library().cloned() else {
+            return;
+        };
+        let Some((_, entry)) = tree::listing(&library, path) else {
+            return;
+        };
+        let (dir, note) = (library.dir.clone(), entry.path.clone());
+        let now = SystemTime::now();
+        std::thread::spawn(move || {
+            let _ = mdshared_app::library::times::record_open(&dir, &note, now);
+        });
+        self.ui.notes.opened(&entry.path, now);
     }
 
     /// The sort button in the Notes face's head: the menu of sorts under it, a tick on the one

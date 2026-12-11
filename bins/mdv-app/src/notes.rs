@@ -325,6 +325,14 @@ impl Notes {
         self.stamp += 1;
     }
 
+    /// A tab opened the note at `path`, at `when`: the times know it now, so the "Last
+    /// opened" sort shows it at once. The log in the library's folder is written on a worker
+    /// by the caller (`times::record_open`: it fsyncs, 4 to 5 ms).
+    pub fn opened(&mut self, path: &Path, when: std::time::SystemTime) {
+        self.times.opened(path, when);
+        self.stamp += 1;
+    }
+
     /// The reader picked `sort` for this library: it is set and written to `library.ini` in the
     /// library's folder, and the rows are built again. `Err` says why it could not be kept (the
     /// choice still shows in this window; the next read of the library takes the file again).

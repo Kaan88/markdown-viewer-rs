@@ -433,6 +433,95 @@ fn the_palette_keeps_the_group_name_in_a_notes_hint() {
     assert_eq!(budget.1, "Money");
 }
 
+/// A tab open of a note the library lists goes in the library's log of opens (`opened.ini`,
+/// shared with mdedit), and the window's times know it at once, so the "Last opened" sort
+/// shows it. The log is written on a worker, so the test waits for the file. The note opened
+/// here is the *second* one as written, so only the open time can put it first.
+#[test]
+fn an_open_of_a_listed_note_is_written_to_the_librarys_log() {
+    use std::sync::mpsc::channel;
+    let root = scratch("opened");
+    let lib = root.join("library");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("aaa.md"),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(lib.join("a")).unwrap();
+    std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+    std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let alpha = lib.join("a/Alpha.md");
+    let (tx, rx) = channel();
+    a.ws.set_note_events(move |e| {
+        if let crate::workspace::NoteEvent::Opened(p) = e {
+            let _ = tx.send(p);
+        }
+    });
+    a.ws.open(&alpha).unwrap();
+    let opened = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the open is told");
+    assert!(
+        mdshared_app::paths::same_path(&opened, &alpha),
+        "{opened:?}"
+    );
+    // The window keeps it in its times: in Last opened the note opened is first, ahead of the
+    // one never opened (which the manual order would have kept first).
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(opened)));
+    a.ui.notes
+        .choose_sort(mdshared_app::library::order::Sort::Opened)
+        .unwrap();
+    let at = |a: &App, label: &str| {
+        a.ui.notes
+            .rows
+            .iter()
+            .position(|r| r.label == label)
+            .unwrap_or_else(|| panic!("no row {label}"))
+    };
+    assert!(
+        at(&a, "Alpha note") < at(&a, "Beta note"),
+        "{:?}",
+        a.ui.notes.rows
+    );
+    // The log in the library's folder has the note, as the path is written (forward slashes,
+    // under the folder).
+    let ini = lib.join("opened.ini");
+    let text = (0..2_000)
+        .find_map(|_| {
+            std::fs::read_to_string(&ini)
+                .ok()
+                .filter(|t| t.contains("a/Alpha.md"))
+        })
+        .unwrap_or_else(|| panic!("no log at {}", ini.display()));
+    assert!(text.contains("[opened]"), "{text}");
+    let _ = root;
+}
+
+/// A file the library does not list is recorded nowhere: the window's handler writes no log
+/// and keeps no time for it (only notes go in the log).
+#[test]
+fn an_open_of_a_file_the_library_does_not_list_writes_nothing() {
+    let (root, lib, outside) = library("opened-other", 1);
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    a.ws.open(&outside).unwrap();
+    a.compose();
+    let event = crate::workspace::NoteEvent::Opened(outside.clone());
+    a.woken(Wake::Note(event));
+    a.compose();
+    assert!(!lib.join("opened.ini").exists(), "no log was written");
+    // The file is open in a tab, and the pane's rows are the library's, none of it.
+    assert!(
+        !a.ui.notes.rows.iter().any(|r| r.label.contains("Outside")),
+        "the unlisted file is not a row: {:?}",
+        a.ui.notes.rows
+    );
+    let _ = root;
+}
+
 #[test]
 fn a_note_the_library_lists_but_disk_does_not_is_listed_and_cannot_be_chosen() {
     use super::tests::type_text;
