@@ -11,6 +11,35 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Toolkit pin ce0a195 and the toolkit's pieces (2026-12-11, branch `feat/toolkit-pieces`, not released)
+
+Phase 1 of mdedit's `docs/work-plan-2026-12.md`, mdview's half: the pin moves on, then the pieces
+`docs/toolkit-suggestions-2026-12.md` lists for 2026-12-11 are taken, one commit each.
+
+### The pin
+
+The pin moves from `2ce2ec5` to `ce0a195568db937bee836fa49721000bef936e16`, the toolkit's `main`
+on 2026-12-11 (merge of #359), in the seven keys of `bins/mdv-app/Cargo.toml` and the three of
+`bins/mdv-bench/Cargo.toml`. In it, from the toolkit's `docs/CHANGES.md`:
+
+- **Frosted menus** (#349): opt-in (`menu::Look::glass`); taken in the next commit, below.
+  `MenuStrip::joined` (the menu bar's open title joined to its menu) does not apply: mdview has
+  no menu bar, only its main menu button.
+- **Long lines coloured in pieces** (#358): opt-in on `mdshared-highlight`'s `LineHighlighter`,
+  an editor's piece. mdview does not use the line highlighter at all (the page's code blocks
+  are the renderer's), so it is not taken and cannot reach the app.
+- **A cargo build is told by cargo's lock file** (#359): `cargo_built` also takes the profile
+  folder's `.cargo-lock` (or `.cargo-build-lock`) as cargo's mark. This fixes the caveat of the
+  pin `2ce2ec5` (next section): with this PC's global `build-dir`, `target\release\mdview.exe`
+  no longer counts as an installed copy. Checked here: after the build, `target\release` holds
+  `.cargo-lock`. Not run: a session start of the development build to see it skip the updater
+  (it could hand over to a running mdview of the owner's).
+- **No deprecation** in the range and no warning at `-D warnings`; no `allow` added.
+- **`Cargo.lock`**: only the ten toolkit packages' source revision changes; no package is added,
+  removed or moved (the toolkit's manifests did not change in `2ce2ec5..ce0a195`).
+- **Shots**: all 212 PNGs of `tests/shots.sh` byte-identical between the two pins
+  (`shots-check.sh`: 160 wanted, 0 bad).
+
 ## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
 
 The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the
@@ -61,8 +90,10 @@ are listed in `docs/toolkit-suggestions-2026-12.md` (its 2026-12-11 section) and
   `target\release` and checks GitHub at launch, and Update would try to replace it. Every
   `--no-session` start (all shots, tests and measurements) skips the updater. The test
   `a_cargo_build_does_not_update_itself` still passes only because a test binary runs from the
-  build directory, which has the tag. This holds until a toolkit fix (being made there) is
-  pinned; nothing in mdview works around it.
+  build directory, which has the tag. **Fixed by the toolkit's #359, in the pin `ce0a195`** (see
+  the section above): cargo's lock file in the profile folder (`target\release\.cargo-lock`,
+  which cargo opens on every build) now marks a cargo build as well as the tag, so a development
+  build stops cleaning up and checking at launch. Nothing in mdview worked around it.
 - **Shots**: 210 at both pins (`tests/shots.sh`, `shots-check.sh` 158 wanted, 0 bad); 207
   byte-identical; the three that differ are explained above (`emoji-light`, 167 pixels around the
   keycap; the two focus shots, the box's border).
