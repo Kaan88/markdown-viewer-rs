@@ -4587,7 +4587,9 @@ fn a_diagram_click_opens_the_zoom_view_with_the_pages_own_raster() {
 #[test]
 fn a_picture_click_opens_the_zoom_view_with_the_picture_whole() {
     let mut a = app(&["list-pictures.md"]);
-    let image = a.ws.nth_picture_hit(1).expect("the capped picture on the page");
+    let image =
+        a.ws.nth_picture_hit(1)
+            .expect("the capped picture on the page");
     assert!(image.capped, "the list-picture cap drew it smaller");
     a.handle_click(Click::Picture(image));
     a.compose();

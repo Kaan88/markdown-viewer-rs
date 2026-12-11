@@ -1121,10 +1121,9 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
 /// gate exists outside a test build.
 #[cfg(test)]
 pub(crate) mod test_gates {
-    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
-    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, Sender, channel};
 
     /// The read's work waits here while a test arms it for its library folder.
     static WORK: Mutex<Option<(PathBuf, Receiver<()>)>> = Mutex::new(None);
@@ -1558,8 +1557,8 @@ mod tests {
     /// poll answers false and the assertion fails.
     #[test]
     fn a_result_that_lands_between_the_polls_looks_is_not_dropped() {
-        use std::sync::mpsc::channel;
         use std::sync::Mutex;
+        use std::sync::mpsc::channel;
         const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
         let s = scratch("times-race");
         let lib = s.join("library");

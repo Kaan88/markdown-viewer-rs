@@ -3246,10 +3246,7 @@ impl Workspace {
     }
 
     /// The raster of a Mermaid diagram at the page's scale and theme, for the zoom view.
-    pub fn diagram_raster(
-        &mut self,
-        source: &str,
-    ) -> Option<std::rc::Rc<DecodedImage>> {
+    pub fn diagram_raster(&mut self, source: &str) -> Option<std::rc::Rc<DecodedImage>> {
         self.ensure_layout();
         self.renderer.diagram_raster(source)
     }
@@ -6469,8 +6466,7 @@ A line of text here.
     #[test]
     fn a_picture_in_a_list_item_is_drawn_capped_and_a_click_gives_it_whole() {
         let dir = temp_dir("list-picture");
-        let asset =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/wide.png");
+        let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/wide.png");
         std::fs::copy(&asset, dir.join("wide.png")).unwrap();
         let path = write(
             &dir,
