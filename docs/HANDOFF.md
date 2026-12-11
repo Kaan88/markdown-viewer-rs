@@ -152,6 +152,17 @@ could not keep what a link does beside it. The app runs its own frame loop over 
   looked at: the tick and the warning sign in the muted ink before the text, the link in the
   accent after it.
 
+### One list for a lost press (`press::let_go_all`, W13)
+
+`App::end_held` lets go of the find box's pointer, the scrollbars' `BarPointers` and the open
+palette in one `press::let_go_all` list (each is the toolkit's `press::LetGo`), so a model added
+later goes into the list. Beside it, as before: the workspace's own press, the presentation's
+two, `ui.pressed` and Settings' `cancel` (its answer must be acted on). `press::Armed` for the
+title-row buttons was not taken (it would replace `ui.pressed` and its hit-testing, not only a
+call). No visible change. Tests: the palette's (`toolkit_routes_tests`, fails with the palette
+left out of the list) and the new `losing_the_focus_ends_a_drag_in_the_find_box` (fails with the
+find box's pointer left out); the bars' in `bar_tests`.
+
 ### macOS: an update that cannot swap the bundle in one step fails (`exchange-required`)
 
 `bins/mdv-app/Cargo.toml` has a `[target.'cfg(target_os = "macos")'.dependencies]` entry for

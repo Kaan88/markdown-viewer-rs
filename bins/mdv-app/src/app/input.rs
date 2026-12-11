@@ -664,20 +664,25 @@ impl App {
         self.ui.autoscroll_due = None;
         self.ui.pressed = None;
         self.ws.pointer_cancel();
-        self.find_pointer.cancel();
-        // A held track stops paging; a dragged thumb stays where it was dragged to.
-        mdshared_ui::press::LetGo::let_go(&mut self.bar_ptrs);
         if let Some(show) = self.ui.present.as_mut() {
             show.cancel_press();
             show.overview_cancel();
         }
-        // The toolkit's own screens: a press on them chooses nothing, and a drag in their text
-        // fields ends with the selection kept.
-        if let Some(p) = self.ui.palette.as_mut()
-            && p.palette.cancel()
+        // Every toolkit model that can hold a press, in one list (`press::let_go_all`), so one
+        // added later is not left out: the find box's pointer, the scrollbars (a held track
+        // stops paging, a dragged thumb stays where it was dragged to) and the palette (a press
+        // on it chooses nothing; a drag in its box ends with the selection kept).
+        let mut palette = self.ui.palette.as_mut().map(|p| &mut p.palette);
+        let palette_open = palette.is_some();
+        if mdshared_ui::press::let_go_all(&mut [
+            &mut self.find_pointer,
+            &mut self.bar_ptrs,
+            &mut palette,
+        ]) && palette_open
         {
             self.modal_changed();
         }
+        // Settings' cancel stays beside the list: its answer must be acted on.
         if let Some(f) = self.ui.settings.as_mut() {
             let out = f.cancel();
             self.settings_outcome(out);
