@@ -111,6 +111,25 @@ the offset back with `set_scroll`.
   dragged thumb moves the page from where it was taken and stays after a lost focus.
 - No visible change at rest: the shots are byte-identical to the frosted-menus commit's.
 
+### The toolkit's toasts (`overlay::Toast`)
+
+The toasts are the toolkit's `overlay::Toast`, placed with `Toast::place` and drawn with
+`RichToast::draw` / `draw_presence`. The stack is still `anim::Stack`, now of `app::Note` (the
+`Toast` and the link's `NoteAction`), made by `motion::toasts()` with the document's toast
+motion, three at most drawn, a new one waiting for the lift. `toast_stack_new` and the drawing
+call `toast_stack` were not taken, because they would change what is drawn: `toast_stack_new`
+moves with the fluent motion, not the document's `TOAST` pair the app's shots and tests are
+timed to, and `toast_stack` places a lifted toast at a fractional lift (the app moves it by whole
+device pixels, `toast_y`), never leaves out a toast that would reach above the page
+(`toasts-short-*`), and draws from the top down. Its stack is also fixed to `Toast`, so the app
+could not keep what a link does beside it. The app runs its own frame loop over the pieces
+(`Note::place`, `TOAST_BOTTOM` = the toolkit's private 28 px, guarded by a test).
+
+- **First, no visible change**: every message moved onto `Toast` as text alone; the 214 shots
+  were byte-identical to the previous commit's (`toast-*`, `toasts-stacking-*`,
+  `toasts-short-*` included). Test `toast_tests::a_plain_toast_stands_where_the_bubble_stood`
+  (scales 1, 1.25, 1.5; lifts whole and fractional).
+
 ## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
 
 The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the

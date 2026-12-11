@@ -27,10 +27,11 @@ use crate::ui::{
     PopupKind, REGIONS, Region, Scroller, Side, Ui,
 };
 use crate::updater;
-use crate::workspace::{Click, LinkOutcome, ThemeChoice, Workspace};
+use crate::workspace::{Click, LinkOutcome, StatusLine, ThemeChoice, Workspace};
 use mdshared_app::sister::Request;
 use mdshared_ui::anim::{Animator, Id};
 use mdshared_ui::corners::Corners;
+use mdshared_ui::overlay::{RichToast, Toast};
 use mdview::commands::CommandId as C;
 use mdview::watch::FileWatcher;
 use mdview_render::Bitmap;
@@ -72,6 +73,8 @@ mod motion_tests;
 mod slides;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod toast_tests;
 #[cfg(test)]
 mod toolkit_routes_tests;
 
@@ -364,10 +367,12 @@ struct App {
     /// The system's wish for less motion is watched (from the first frame on).
     motion_watched: bool,
     /// The toasts on screen and leaving (`crate::motion::toasts`), the status line they were
-    /// last brought up to date with, and this frame's: each one's key, text, presence and lift.
-    toasts: mdshared_ui::anim::stack::Stack<String>,
-    toast_seen: Option<(String, Instant, bool)>,
-    toast_frame: Vec<(u64, String, f32, f32)>,
+    /// last brought up to date with, and this frame's: each one's key, toast, presence and lift.
+    toasts: mdshared_ui::anim::stack::Stack<Note>,
+    toast_seen: Option<StatusLine>,
+    toast_frame: Vec<(u64, Note, f32, f32)>,
+    /// This frame's toasts as drawn: each one's key, its placed toast and its presence.
+    toast_placed: Vec<(u64, RichToast, f32)>,
     /// A shot part way through a motion: it moves whatever the setting and the system say.
     forced_motion: bool,
     /// The system's contrast theme as a test gives it; `None` reads the platform's answer. Only
@@ -512,6 +517,7 @@ impl App {
             toasts: crate::motion::toasts(),
             toast_seen: None,
             toast_frame: Vec::new(),
+            toast_placed: Vec::new(),
             forced_motion: false,
             contrast: None,
             #[cfg(test)]
@@ -983,12 +989,12 @@ impl App {
     /// if it is leaving.
     fn sync_toasts(&mut self, now: Instant) {
         self.toasts.tick(now);
-        let line = (self.ws.status_line()).map(|s| (s.text.clone(), s.at, s.stack));
+        let line = self.ws.status_line().cloned();
         if line != self.toast_seen {
             match (&line, self.ws.status_expires()) {
                 // A message already past its time (set long before this frame) is not shown.
-                (Some((text, _, stack)), Some(until)) if until > now => {
-                    self.show_toast(text, until, *stack)
+                (Some(s), Some(until)) if until > now => {
+                    self.show_toast(Note::of(s), until, s.stack)
                 }
                 (None, _) => self.toasts.hide_all(),
                 _ => {}
@@ -999,7 +1005,7 @@ impl App {
         if self.toasts.is_empty() {
             return;
         }
-        // The height of a toast as `Bubble::toast` makes it (the same for every text).
+        // The height of a toast as the toolkit places it (the same for every text).
         let h = mdshared_ui::overlay::TOAST_H;
         let gap = crate::motion::TOAST_GAP;
         let shown = (self.toasts).frame(&mut self.anim, crate::motion::TOASTS, |_| h, gap);
@@ -1009,15 +1015,15 @@ impl App {
             .collect();
     }
 
-    /// Shows `text` until `until`: under the others when `stack`, in their place otherwise.
-    fn show_toast(&mut self, text: &str, until: Instant, stack: bool) {
+    /// Shows `note` until `until`: under the others when `stack`, in their place otherwise.
+    fn show_toast(&mut self, note: Note, until: Instant, stack: bool) {
         if stack {
             // The shared stack makes a new toast wait for the ones above to lift, and not at all
             // when the animator does not animate (shared PR 24), so a still frame has it at once.
-            self.toasts.show(text.to_string(), Some(until));
+            self.toasts.show(note, Some(until));
             return;
         }
-        let key = self.toasts.replace_newest(text.to_string(), Some(until));
+        let key = self.toasts.replace_newest(note, Some(until));
         let others: Vec<u64> = (self.toasts.current())
             .map(|(k, _)| k)
             .filter(|k| *k != key)
@@ -1143,6 +1149,8 @@ impl App {
         // Overlays: lay them out, then redraw every region under them if they or those changed.
         let pal = self.pal;
         let mut bubbles = Vec::new();
+        let hints_before;
+        let mut toasts = std::mem::take(&mut self.toast_placed);
         {
             let mut p = Painter::new(&mut self.screen, &mut self.gfx, self.scale);
             let page = self.areas.page;
@@ -1152,14 +1160,15 @@ impl App {
             // The toasts, each lifted above the ones under it to a whole device pixel (so its
             // text stays on the grid), at its presence. One that would reach above the page
             // (a short window) is left out, except the bottom one: a window however short still
-            // shows its one status.
-            for (_, text, t, lift) in &self.toast_frame {
-                let mut b = Bubble::toast(&mut p, text, page);
-                b.rect.y = toast_y(b.rect.y, *lift, self.scale);
-                if *lift > 0.0 && b.rect.y < page.y + crate::motion::TOAST_GAP {
+            // shows its one status. Drawn after the link hint and before the tip.
+            hints_before = bubbles.len();
+            toasts.clear();
+            for (key, note, t, lift) in &self.toast_frame {
+                let r = note.place(&mut p, page, *lift, self.scale);
+                if *lift > 0.0 && r.rect.y < page.y + crate::motion::TOAST_GAP {
                     continue;
                 }
-                bubbles.push((b, *t));
+                toasts.push((*key, r, *t));
             }
             // The tip fades in as it shows (`motion::TIP`), and goes at once. One name for
             // every tip: a neighbour's, shown at once while one shows, is there at once.
@@ -1185,6 +1194,7 @@ impl App {
                 _ => b.bounds(),
             })
             .collect();
+        bounds.extend(toasts.iter().map(|(_, r, _)| r.presence_bounds()));
         bounds.extend(card.iter().map(crate::preview::Layout::bounds));
         if let Some(popup) = &self.ui.popup {
             // Everything a menu touches as it fades in, its shadow and its drop included.
@@ -1218,6 +1228,18 @@ impl App {
                         b.rect.x.to_bits(),
                         b.rect.y.to_bits(),
                         // A toast coming or going is drawn anew on each frame of it.
+                        t.to_bits(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            toasts
+                .iter()
+                .map(|(key, r, t)| {
+                    (
+                        *key,
+                        r.rect.x.to_bits(),
+                        r.rect.y.to_bits(),
+                        r.rect.w.to_bits(),
                         t.to_bits(),
                     )
                 })
@@ -1456,12 +1478,25 @@ impl App {
                     self.anim.ungroup();
                     menus_drawn = true;
                 }
-                for (b, t) in &bubbles {
-                    if *t >= 1.0 {
-                        b.draw(c.p, &pal);
+                let draw_bubble = |p: &mut Painter, b: &Bubble, t: f32| {
+                    if t >= 1.0 {
+                        b.draw(p, &pal);
                     } else {
-                        b.draw_presence(c.p, &pal, *t);
+                        b.draw_presence(p, &pal, t);
                     }
+                };
+                for (b, t) in &bubbles[..hints_before] {
+                    draw_bubble(c.p, b, *t);
+                }
+                for (_, r, t) in &toasts {
+                    if *t >= 1.0 {
+                        r.draw(c.p, &pal, None);
+                    } else {
+                        r.draw_presence(c.p, &pal, *t, None);
+                    }
+                }
+                for (b, t) in &bubbles[hints_before..] {
+                    draw_bubble(c.p, b, *t);
                 }
                 if let Some(l) = &card {
                     crate::preview::draw(l, c.p, &pal);
@@ -1547,6 +1582,7 @@ impl App {
                 }
             }
         }
+        self.toast_placed = toasts;
         // A pane left undrawn keeps its chevrons: a folder clicked on a later frame turns from
         // where it was drawn, instead of being taken for new (and shown at rest).
         if !files_drawn {
@@ -2931,6 +2967,42 @@ fn meet(a: Rect, b: Rect) -> Rect {
 /// whole number of device pixels at `scale`, so its text stays on the grid it has at rest.
 fn toast_y(rest: f32, lift: f32, scale: f32) -> f32 {
     rest - (lift * scale).round() / scale
+}
+
+/// How far above the page's bottom a toast stands: the toolkit's room under a toast
+/// (`Bubble::toast`, `Toast::place`), private there.
+const TOAST_BOTTOM: f32 = 28.0;
+
+/// A toast as the window shows it: the toolkit's `overlay::Toast`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Note {
+    pub toast: Toast,
+    /// Text alone: placed and drawn exactly as `Bubble::toast` is.
+    plain: bool,
+}
+
+impl Note {
+    fn of(s: &StatusLine) -> Note {
+        Note {
+            toast: Toast::new(s.text.clone()),
+            plain: true,
+        }
+    }
+
+    /// The toast placed at the bottom centre of `page`, `lift` logical px above its place at
+    /// rest, moved by whole device pixels (`toast_y`).
+    fn place(&self, p: &mut Painter, page: Rect, lift: f32, scale: f32) -> RichToast {
+        let (cx, w) = (page.cx(), page.w - 32.0);
+        let rest = page.bottom() - TOAST_BOTTOM;
+        if self.plain {
+            // Text alone draws from its card's rectangle only, so it moves as a bubble did.
+            let mut r = self.toast.place(p, cx, rest, w);
+            r.rect.y = toast_y(r.rect.y, lift, scale);
+            return r;
+        }
+        let up = (lift * scale).round() / scale;
+        self.toast.place(p, cx, rest - up, w)
+    }
 }
 
 /// A shot from here on moves, as a window does, on a clock set by hand: the frame drawn now is
