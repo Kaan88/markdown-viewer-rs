@@ -114,6 +114,10 @@ const WATCHED_NOTE_FOLDERS: usize = 1_000;
 
 /// How long a file watcher wake waits for the rest of a burst of changes.
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long after launch the hidden first frame waits for the active tab's document, read on a
+/// worker while the window is made (mdedit's `LOAD_WAIT`). A file slower than that shows its
+/// tab with an empty page, and the page when it arrives.
+const LOAD_WAIT: Duration = Duration::from_millis(400);
 
 pub enum Wake {
     /// The single-instance listener queued paths.
@@ -149,6 +153,8 @@ pub enum Wake {
     Export(export::Progress),
     /// The helper thread found where the notes library is, as the window started.
     Library(crate::notes::Found),
+    /// A file was read and parsed on its worker (`workspace/load.rs`).
+    Loaded,
 }
 
 /// What another thread wakes the loop with: winit's proxy in a window; in a test, a channel the
@@ -2413,6 +2419,13 @@ impl ApplicationHandler<Wake> for App {
         self.window = Some(window);
         self.present_window();
         stage(self.started, "surface");
+        // The document has been read on its worker while the window was made; wait a little
+        // more for it if it is not there yet.
+        if self.ws.wait_loads(self.started + LOAD_WAIT) {
+            stage(self.started, "document read and parsed");
+        } else {
+            stage(self.started, "document still being read");
+        }
         self.draw();
         stage(self.started, "first draw returned");
         // `--scroll` in a window too, so a check can start with the page scrolled.
@@ -2700,6 +2713,9 @@ fn shot(mut app: App, path: &Path) -> i32 {
         (app.args.demo_untitled.as_deref()).and_then(|file| std::fs::read_to_string(file).ok())
     {
         (app.ws).document_text("mdedit-0-1", Some("Untitled 1"), Some(text), None, true);
+    }
+    if app.args.loading {
+        app.ws.show_loading();
     }
     app.compose();
     if let Some(px) = app.args.scroll {
@@ -3273,12 +3289,19 @@ pub fn run() -> i32 {
         Some(Ok(s)) => s,
         None => mdview::session::Session::default(),
     };
-    let mut ws = Workspace::from_session(saved, session.clone());
+    // A window reads its files on a worker; a shot reads them in-line, with no loop to wake.
+    let mut ws = match args.shot {
+        None => Workspace::from_session_in_background(saved, session.clone()),
+        Some(_) => Workspace::from_session(saved, session.clone()),
+    };
     if let Some(note) = &no_session_note {
         eprintln!("mdview: {note}");
         ws.set_status(note);
     }
-    stage(started, "workspace (session, file read, parse)");
+    stage(
+        started,
+        "workspace (session; a window's file read starts on a worker)",
+    );
     let mut app = App::new(args, ws, session);
     app.started = started;
     app.setup();
@@ -3331,6 +3354,10 @@ pub fn run() -> i32 {
     let p = proxy.clone();
     app.ws.set_notes_wake(move || {
         let _ = p.send_event(Wake::Notes);
+    });
+    let p = proxy.clone();
+    app.ws.set_load_wake(move || {
+        let _ = p.send_event(Wake::Loaded);
     });
     // Animated images play only in a window: `--shot` renders above never get here.
     let p = proxy.clone();

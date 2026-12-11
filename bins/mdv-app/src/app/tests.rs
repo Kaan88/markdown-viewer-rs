@@ -4564,3 +4564,38 @@ fn a_diagram_click_opens_the_zoom_view_with_the_pages_own_raster() {
     );
     assert_eq!(view.zoom, 1.0);
 }
+
+/// A file read slowly on its worker: the window opens its tab at once, goes on handling input
+/// and drawing frames, and shows the document when the worker wakes the loop.
+#[test]
+fn a_slow_read_leaves_the_window_answering() {
+    let mut a = app(&["linked.md"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gate = a.ws.hold_loads();
+    a.ws.set_load_wake(move || {
+        let _ = tx.send(Wake::Loaded);
+    });
+    a.dropped(fixture("math.md"));
+    a.compose();
+    assert_eq!(a.ws.tab_count(), 2);
+    assert_eq!(a.ws.active(), Some(1));
+    assert!(a.ws.labels()[1].starts_with("math"), "{:?}", a.ws.labels());
+    assert!(a.ws.active_tab().unwrap().is_loading(), "the read is held");
+    // Input is handled and frames are drawn while the file is read: to the other tab and back.
+    click(&mut a, Hit::Tab(0));
+    assert_eq!(a.ws.active(), Some(0));
+    assert!(a.ws.active_document().is_some());
+    click(&mut a, Hit::Tab(1));
+    assert_eq!(a.ws.active(), Some(1));
+    assert!(a.ws.active_document().is_none());
+    gate.release_all();
+    let wake = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the worker wakes the loop");
+    assert!(matches!(wake, Wake::Loaded));
+    a.woken(wake);
+    a.compose();
+    assert!(!a.ws.active_tab().unwrap().is_loading());
+    assert!(a.ws.active_document().unwrap().text.contains("Math"));
+    assert!(a.hit_rect(Hit::Page).is_some(), "the page is drawn");
+}

@@ -1213,6 +1213,9 @@ impl App {
             Wake::Images => {
                 self.ws.remote_completed();
             }
+            Wake::Loaded => {
+                self.ws.take_loads();
+            }
             Wake::Library(found) => self.library_found(found),
             Wake::FolderSearch => {
                 if self.ui.palette.as_mut().is_some_and(|p| p.poll_folder()) {
