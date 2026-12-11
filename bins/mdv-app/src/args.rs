@@ -114,7 +114,8 @@ pub struct Args {
     /// focused and turned with Space, for a shot; with `--motion-at`, as its switch slides.
     pub flip_setting: Option<u32>,
     /// `--focus-setting <id>`: with `--dialog settings`, the row of that id focused and left
-    /// as it is (a text row takes the keyboard and shows its focus look), for a shot.
+    /// as it is (a text row takes the keyboard and shows its focus look), for a shot. Not with
+    /// `--flip-setting`: the shot refuses the two together.
     pub focus_setting: Option<u32>,
     /// `--theme-flip <light|dark>`: a shot changes to this theme. Without `--light` or `--dark`,
     /// it uses the System choice and simulates a desktop flip from the opposite theme.

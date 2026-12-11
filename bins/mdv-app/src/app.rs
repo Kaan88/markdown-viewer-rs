@@ -2590,6 +2590,27 @@ impl ApplicationHandler<Wake> for App {
 }
 
 /// Renders one state to a PNG without a window (`--shot`).
+impl App {
+    /// For a shot: the settings row of `--flip-setting` (turned with Space later) or of
+    /// `--focus-setting` (left as it is) takes the keyboard, its page drawn at rest. Neither
+    /// flag: nothing. Both together, or a row the open dialog does not have: why not.
+    fn focus_shot_setting(&mut self) -> Result<(), String> {
+        let id = match (self.args.flip_setting, self.args.focus_setting) {
+            (None, None) => return Ok(()),
+            (Some(_), Some(_)) => {
+                return Err("--flip-setting and --focus-setting cannot go together".to_string());
+            }
+            (Some(id), None) | (None, Some(id)) => id,
+        };
+        if !(self.ui.settings.as_mut()).is_some_and(|f| f.focus_row(id)) {
+            return Err(format!("no setting {id} to focus in the settings dialog"));
+        }
+        self.full = true;
+        self.compose();
+        Ok(())
+    }
+}
+
 fn shot(mut app: App, path: &Path) -> i32 {
     let (lw, lh) = app.args.size.unwrap_or((1280, 800));
     app.scale = app.args.scale.unwrap_or_else(platform::system_scale);
@@ -2802,14 +2823,9 @@ fn shot(mut app: App, path: &Path) -> i32 {
     }
     // The row to turn (or only to focus) is focused first, its page drawn at rest.
     let flip = app.args.flip_setting;
-    if let Some(id) = flip.or(app.args.focus_setting) {
-        let focused = (app.ui.settings.as_mut()).is_some_and(|f| f.focus_row(id));
-        if !focused {
-            eprintln!("mdview: no setting {id} to focus in the settings dialog");
-            return 2;
-        }
-        app.full = true;
-        app.compose();
+    if let Err(why) = app.focus_shot_setting() {
+        eprintln!("mdview: {why}");
+        return 2;
     }
     let moving = early.or_else(|| app.args.motion_at.map(|ms| (start_moving(&mut app), ms)));
     if let Some(text) = last_toast {

@@ -74,6 +74,18 @@ names limited to `[A-Za-z0-9._-]`, unknown or duplicate keys reject the whole ma
 in-place update needs both files. A pre-release version is offered only to a build that is older
 by SemVer precedence.
 
+**Never write `size` while older copies must update (a trap since toolkit `2ce2ec5`).** The
+toolkit's reader from `cbd6dae9` (2026-11-30) on accepts an optional `P.size: <bytes>` per
+platform. mdview 1.3.0 and every older copy (toolkit `7613c96` and before) do not know that key,
+and an unknown key rejects the whole manifest: a manifest with one `size` line would leave every
+such copy unable to update, with no message but a failed check. `packaging/write-manifest.sh` and
+`packaging/macos/write-manifest.sh` do not write it, and the first refuses any line it does not
+know. Add `size` only once no installed copy older than the toolkit pin that reads it is expected
+to update through this manifest (in practice: never in `mdview-update.txt`, which every older copy
+reads; a new manifest file read only by newer copies, as mdedit's `mdedit-update-2.txt`, could
+carry it). `bins/mdv-bench/tests/release_manifest.rs` checks the release's own manifest for a key
+1.3.0 refuses (`keys_older_copies_read`) in the release job.
+
 **Integrity.** The binaries are not code-signed and will not be (the user's decision), so the
 SHA-256 in the manifest is the only integrity check, and the manifest's own authenticity rests on
 TLS to GitHub. A download that does not match its hash is discarded and nothing is replaced.
