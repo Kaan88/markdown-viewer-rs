@@ -108,7 +108,7 @@ Measured on one Windows 11 PC, release build, on 2026-11-12:
 | `mdview.exe` | 7.5 MB |
 | Idle CPU | none |
 
-These were not measured again on Windows for 0.3.0; `mdview.exe` was about 8.4 MB at 0.2.3. On
+These were not measured again on Windows for 1.3.0; `mdview.exe` was about 8.4 MB at 0.2.3. On
 Linux (KDE Plasma, 2026-11-14) the first frame took 78 to 85 ms.
 
 Math, diagrams and SVG are drawn by a separate helper process, `mdview-engine`, which starts when
@@ -116,11 +116,11 @@ a document needs it and exits when idle, so a malformed document cannot take the
 
 ## Status
 
-A personal project, usable every day on Windows 11. Version 0.3.0 is on the
+A personal project, usable every day on Windows 11. Version 1.3.0 is on the
 [releases page](https://github.com/Kaan88/markdown-viewer-rs/releases/latest) for Windows (with its
 installer) and, for the first time, Linux; nothing is code-signed. The release files are built by
 GitHub Actions, Windows natively on a Windows runner. On 2026-11-14 the full test suite and every
-screenshot state ran on a real Windows runner; nobody has yet used 0.3.0 by hand on a Windows
+screenshot state ran on a real Windows runner; nobody has yet used 1.3.0 by hand on a Windows
 desktop. Linux has run on KDE Plasma 6 (Wayland) and, headless, on sway; GNOME and other desktops
 have not been tried.
 

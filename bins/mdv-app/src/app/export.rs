@@ -104,11 +104,57 @@ fn safe_stem(stem: &str) -> String {
     }
 }
 
-/// Where a printable copy goes: `mdview-print` in the temporary folder, one file per print.
+/// Where a printable copy goes: `mdview-print` in a folder of the user's own, one file per
+/// print. Not the shared temporary folder: the page holds the document's text and pictures, and
+/// a fixed name there can be made by another account first. Beside the settings file when one is
+/// named (a scratch run keeps its own), else in the data folder; with neither, a name carrying
+/// the process id in the temporary folder.
 fn print_path(stem: &str, now_ms: u128) -> PathBuf {
-    std::env::temp_dir()
-        .join("mdview-print")
+    let settings = std::env::var_os("MDVIEW_SETTINGS").map(PathBuf::from);
+    print_path_in(
+        settings.as_deref(),
+        mdshared_app::settings::data_dir("mdview"),
+        stem,
+        now_ms,
+    )
+}
+
+/// `print_path` with the two places it looks given, so a test can name them.
+fn print_path_in(
+    settings: Option<&Path>,
+    data_dir: Option<PathBuf>,
+    stem: &str,
+    now_ms: u128,
+) -> PathBuf {
+    let root = settings
+        .and_then(Path::parent)
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or(data_dir)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("mdview-print-{}", std::process::id()))
+        });
+    root.join("mdview-print")
         .join(format!("{}-{now_ms}.html", safe_stem(stem)))
+}
+
+/// Makes `dir` for this user alone: mode 0700 on Unix, and an existing folder that is looser is
+/// tightened (it fails, and so does the print, when the folder is someone else's).
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Removes printable pages of earlier days from `dir`, so the folder does not grow.
@@ -209,7 +255,7 @@ impl App {
                     let path = print_path(&job.stem, now);
                     let made = path.parent().is_some_and(|dir| {
                         clean_print_folder(dir, PRINT_KEEP);
-                        std::fs::create_dir_all(dir).is_ok()
+                        private_dir(dir).is_ok()
                     }) && job
                         .html(true)
                         .is_some_and(|html| std::fs::write(&path, html.as_bytes()).is_ok());
@@ -288,6 +334,52 @@ mod tests {
         assert_eq!(safe_stem("..."), "document");
         assert_eq!(safe_stem("Übersicht"), "Übersicht");
         assert_eq!(safe_stem(&"a".repeat(200)).len(), 60);
+    }
+
+    #[test]
+    fn a_printable_copy_goes_beside_the_settings_file_else_the_data_folder() {
+        let with = print_path_in(
+            Some(Path::new("/scratch/one/settings.ini")),
+            Some(PathBuf::from("/data/mdview")),
+            "a",
+            1,
+        );
+        assert_eq!(with, PathBuf::from("/scratch/one/mdview-print/a-1.html"));
+        let without = print_path_in(None, Some(PathBuf::from("/data/mdview")), "a", 1);
+        assert_eq!(without, PathBuf::from("/data/mdview/mdview-print/a-1.html"));
+        // A bare file name has no folder to go beside.
+        let bare = print_path_in(Some(Path::new("settings.ini")), Some("/d".into()), "a", 1);
+        assert_eq!(bare, PathBuf::from("/d/mdview-print/a-1.html"));
+        // Neither: a per-process folder in temp, never the shared `mdview-print` itself.
+        let neither = print_path_in(None, None, "a", 1);
+        let name = neither
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap();
+        assert_eq!(
+            name.to_string_lossy(),
+            format!("mdview-print-{}", std::process::id())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_print_folder_is_for_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("mdview-priv-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("mdview-print");
+        private_dir(&dir).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        // An older, looser folder is tightened.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
