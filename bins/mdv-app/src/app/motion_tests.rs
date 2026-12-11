@@ -697,7 +697,7 @@ fn settle(a: &mut App) -> usize {
 /// This frame's toasts: text, presence and lift, the bottom one first.
 fn toasts(a: &App) -> Vec<(String, f32, f32)> {
     (a.toast_frame.iter())
-        .map(|(_, text, t, lift)| (text.clone(), *t, *lift))
+        .map(|(_, note, t, lift)| (note.toast.text().to_string(), *t, *lift))
         .collect()
 }
 

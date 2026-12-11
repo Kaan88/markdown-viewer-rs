@@ -103,3 +103,8 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch mdview"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; The guarded updater's lock file beside the executable (from 1.4.0, toolkit CS19): made by the
+; app, not by this installer, so it is named here or the folder would stay behind.
+Type: files; Name: "{app}\{#AppExe}.lck"

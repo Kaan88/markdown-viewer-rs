@@ -6,8 +6,8 @@ use mdview::update::Version;
 use std::time::Duration;
 
 pub use shared::{
-    Event, Fetch, Files, NOT_INSTALLED, Offer, Stage, Updates, at_launch_label, check_due,
-    clean_up, install,
+    Event, Fetch, Files, Guarded, InstallError, NOT_INSTALLED, Offer, Stage, Updates,
+    at_launch_label, check_due,
 };
 
 pub use mdview::update_app::APP;
@@ -30,14 +30,34 @@ pub fn installed_files() -> Option<Files> {
     shared::installed_files(&APP)
 }
 
+/// The updater's session for this process: what the installation was when it started
+/// (`updater::Guarded`: on Windows the main executable's identity, under the install's lock for
+/// every write; on macOS the bundle's). `None` for a copy that cannot update itself.
+pub fn session() -> Option<Result<Guarded, InstallError>> {
+    installed_files().map(|files| Guarded::new(APP, files))
+}
+
+/// mdview's words for an update the guarded session refused, or `None` for any other failure,
+/// which keeps the bar's own "could not be installed" message.
+pub fn refusal(e: &InstallError) -> Option<&'static str> {
+    match e {
+        InstallError::Busy => {
+            Some("Another mdview is installing an update. Try again in a moment.")
+        }
+        InstallError::InstallerRequired => {
+            Some("This copy of mdview cannot update itself. Run the mdview installer to update it.")
+        }
+        InstallError::InstallationChanged => Some(
+            "mdview was updated or reinstalled since this window opened. Close and reopen \
+             mdview to update.",
+        ),
+        _ => None,
+    }
+}
+
 /// Fetches the manifest and reads it.
 pub fn check(fetch: Fetch) -> Result<Option<Offer>, String> {
     shared::check(&APP, fetch)
-}
-
-/// Writes the new version into the installed-apps entry, if the installer made one.
-pub fn record_version(version: &Version) {
-    shared::record_version(&APP, version);
 }
 
 #[cfg(test)]

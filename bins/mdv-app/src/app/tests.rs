@@ -296,6 +296,29 @@ fn a_selection_dragged_past_the_find_boxs_end_scrolls_on_at_rest() {
     assert!(a.find_pointer.deadline().is_none());
 }
 
+/// A lost focus lets go of a drag in the find box (`end_held`'s `press::let_go_all`): its
+/// scroll past the end stops, and the selection stays as it was.
+#[test]
+fn losing_the_focus_ends_a_drag_in_the_find_box() {
+    let mut a = app(&["linked.md"]);
+    click(&mut a, Hit::Find);
+    let long = "word ".repeat(60);
+    a.ui.find.set_text(long.trim_end());
+    key(&mut a, KeyName::Home, None);
+    let r = rect(&a, Hit::Find);
+    let x = find_stop(&mut a, 0);
+    a.pointer_moved(x, r.cy());
+    a.left_press();
+    a.pointer_moved(r.right() + 30.0, r.cy());
+    let due = a.find_pointer.deadline().expect("the drag scrolls on");
+    let held = a.ui.find.selected_text().to_string();
+    a.end_held();
+    assert!(a.ui.drag.is_none());
+    assert!(a.find_pointer.deadline().is_none(), "the scroll stopped");
+    a.timers(due + Duration::from_secs(1));
+    assert_eq!(a.ui.find.selected_text(), held, "the selection stays");
+}
+
 #[test]
 fn find_box_types_searches_and_escape_clears() {
     let mut a = app(&["showcase.md"]);

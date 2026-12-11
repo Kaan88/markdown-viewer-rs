@@ -162,7 +162,7 @@ pub const TOASTS: &str = "toasts";
 /// never covers it on the way in; onto an empty stack it enters at once. Under `Policy::Never`
 /// the shared delay is kept even though nothing moves, so `App::show_toast` revives the new one
 /// to drop the wait.
-pub fn toasts() -> Stack<String> {
+pub fn toasts<T>() -> Stack<T> {
     Stack::new()
         .with_motion(TOAST.enter, TOAST.exit)
         .with_max(TOASTS_MAX)

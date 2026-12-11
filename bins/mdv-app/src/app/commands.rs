@@ -258,12 +258,12 @@ impl App {
                     .strip_prefix(crate::workspace::WIKI_SCHEME)
                     .unwrap_or(&dest);
                 if platform::set_clipboard_text(dest) {
-                    self.ws.confirm("Link address copied");
+                    self.ws.confirm_done("Link address copied");
                 }
             }
             Act::CopySource(kind, text) => {
                 if platform::set_clipboard_text(&text) {
-                    self.ws.confirm(match kind {
+                    self.ws.confirm_done(match kind {
                         SourceKind::Formula => "Formula source copied",
                         SourceKind::Diagram => "Diagram source copied",
                     });
@@ -326,7 +326,7 @@ impl App {
         match self.ws.code_in_reach() {
             Some(text) => {
                 if crate::codebtn::to_clipboard(&text) {
-                    self.ws.confirm("Code copied");
+                    self.ws.confirm_done("Code copied");
                 }
             }
             None => self.ws.set_status("No code block in view"),
@@ -341,7 +341,7 @@ impl App {
                 .is_some_and(|html| platform::set_clipboard_html(&html, &text))
                 || platform::set_clipboard_text(&text))
         {
-            self.ws.confirm("Copied");
+            self.ws.confirm_done("Copied");
         }
     }
 
@@ -350,7 +350,7 @@ impl App {
         match self.ws.selected_markdown() {
             Ok(text) => {
                 if crate::codebtn::to_clipboard(&text) {
-                    self.ws.confirm("Copied");
+                    self.ws.confirm_done("Copied");
                 }
             }
             Err(message) => self.ws.set_status(message),
@@ -404,7 +404,7 @@ impl App {
             }
             C::CopyFilePath => {
                 if platform::set_clipboard_text(&path.display().to_string()) {
-                    self.ws.confirm("File path copied");
+                    self.ws.confirm_done("File path copied");
                 }
             }
             C::ShowInFileManager => {
@@ -483,7 +483,7 @@ impl App {
         if self.mods.alt {
             popup.show_access();
         }
-        self.ui.popup = Some(popup);
+        self.show_popup(popup);
         self.ui.tips.hide();
     }
 
@@ -1249,6 +1249,7 @@ impl App {
             Wake::Update(updater::Event::Installed(result)) => {
                 self.ws.update_finished(result);
             }
+            Wake::Installed(result) => self.ws.update_finished_guarded(result),
             Wake::Export(progress) => self.export_progress(progress),
             #[cfg(not(windows))]
             Wake::Dialog(answer) => {
@@ -1287,13 +1288,17 @@ impl App {
         if self.session.is_none() {
             return;
         }
-        let Some(files) = updater::installed_files() else {
+        let Some(session) = self.update_session() else {
             return;
         };
         let due = self.ws.update_check_due(unix_now());
         let proxy = self.proxy.clone();
         spawn_updater(move || {
-            updater::clean_up(&files);
+            // Under the installation's lock; a copy whose installation is busy or changed
+            // leaves the leftovers to the next launch.
+            if let Ok(session) = &session {
+                session.clean_up();
+            }
             if due && let Some(proxy) = proxy {
                 let result = updater::check(&updater::fetch);
                 let _ = proxy.send_event(Wake::Update(updater::Event::Checked {
@@ -1325,23 +1330,44 @@ impl App {
         }
     }
 
-    /// Downloads and swaps in the version that was offered, on its own thread.
+    /// The updater's session for this process, made the first time it is asked for (at launch
+    /// for a window with a session) and kept: an update installs only over the installation
+    /// this process started from. `None` for a copy that cannot update itself.
+    pub(super) fn update_session(
+        &mut self,
+    ) -> Option<Result<updater::Guarded, updater::InstallError>> {
+        if self.update_session.is_none() {
+            self.update_session = updater::session();
+        }
+        self.update_session.clone()
+    }
+
+    /// Downloads and swaps in the version that was offered, on the updater's thread, through
+    /// the guarded session (one installation at a time, and only over the installation this
+    /// process started from); its answer comes back as `Wake::Installed`.
     pub(super) fn install_update(&mut self) {
         let (Some(files), Some(proxy)) = (updater::installed_files(), self.proxy.clone()) else {
+            self.ws.set_status(updater::NOT_INSTALLED);
+            return;
+        };
+        let Some(session) = self.update_session() else {
             self.ws.set_status(updater::NOT_INSTALLED);
             return;
         };
         let Some(offer) = self.ws.update_begin() else {
             return;
         };
+        let session = match session {
+            Ok(session) => session,
+            Err(e) => {
+                self.ws.update_finished_guarded(Err(e));
+                return;
+            }
+        };
         self.ws
             .update_set_relaunch(mdshared_app::relaunch::target(Some(&files)));
-        spawn_updater(move || {
-            let result = updater::install(&offer, &files, &updater::fetch);
-            if result.is_ok() {
-                updater::record_version(&offer.version);
-            }
-            let _ = proxy.send_event(Wake::Update(updater::Event::Installed(result)));
+        session.spawn_install(offer, updater::fetch, move |result| {
+            let _ = proxy.send_event(Wake::Installed(result));
         });
     }
 
@@ -1467,6 +1493,18 @@ impl App {
                 self.wants_frame = true;
             }
             if let Some(d) = self.ui.present.as_ref().and_then(|s| s.overview_deadline()) {
+                at(d);
+            }
+        }
+        // A scrollbar's track held: it pages on (200 ms, then every 50 ms).
+        for target in crate::ui::BarPointers::ALL {
+            let Some(due) = self.bar_ptrs.get(target).deadline() else {
+                continue;
+            };
+            if now >= due {
+                self.bar_tick(target, now);
+            }
+            if let Some(d) = self.bar_ptrs.get(target).deadline() {
                 at(d);
             }
         }

@@ -27,10 +27,11 @@ use crate::ui::{
     PopupKind, REGIONS, Region, Scroller, Side, Ui,
 };
 use crate::updater;
-use crate::workspace::{Click, LinkOutcome, ThemeChoice, Workspace};
+use crate::workspace::{Click, LinkOutcome, NoteAction, StatusLine, ThemeChoice, Workspace};
 use mdshared_app::sister::Request;
 use mdshared_ui::anim::{Animator, Id};
 use mdshared_ui::corners::Corners;
+use mdshared_ui::overlay::{RichToast, Toast, ToastHit};
 use mdview::commands::CommandId as C;
 use mdview::watch::FileWatcher;
 use mdview_render::Bitmap;
@@ -51,6 +52,8 @@ use winit::window::{
     CursorIcon, ResizeDirection, Theme as WinTheme, Window, WindowId, WindowLevel,
 };
 
+#[cfg(test)]
+mod bar_tests;
 mod cards;
 mod commands;
 mod crash;
@@ -62,6 +65,8 @@ mod input;
 mod library;
 #[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod menu_glass_tests;
 mod modal;
 #[cfg(test)]
 mod motion_tests;
@@ -69,7 +74,11 @@ mod slides;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod toast_tests;
+#[cfg(test)]
 mod toolkit_routes_tests;
+#[cfg(test)]
+mod update_tests;
 
 /// Over a vertical scrollbar at the window's right edge the east resize band is only this wide
 /// (px), so the thumb, which starts 3 px in, can be grabbed.
@@ -129,6 +138,8 @@ pub enum Wake {
     Preview,
     /// An updater thread has an answer.
     Update(updater::Event),
+    /// The guarded session's installation finished (`updater::Guarded::spawn_install`).
+    Installed(Result<(), updater::InstallError>),
     /// The helper thread asked whether a window of mdedit still answers: true if one does.
     Sister(bool),
     /// A file or folder dialog, which runs on a helper thread off Windows, was closed.
@@ -286,6 +297,11 @@ struct App {
     pinch: mdshared_ui::window::PinchZoom,
     /// The mouse in the find box: clicks, drags and the scroll past its ends (`find_hit`).
     find_pointer: crate::textfield::Pointer,
+    /// The pointer on each scroller's bar (toolkit `scroll::BarPointer`).
+    bar_ptrs: crate::ui::BarPointers,
+    /// The updater's session, made once, the first time it is needed (`updater::session`):
+    /// the installation as this process found it.
+    update_session: Option<Result<updater::Guarded, updater::InstallError>>,
     cursor: CursorIcon,
     last_title: String,
     /// The active file, to follow it in the Files tree when it changes.
@@ -358,10 +374,17 @@ struct App {
     /// The system's wish for less motion is watched (from the first frame on).
     motion_watched: bool,
     /// The toasts on screen and leaving (`crate::motion::toasts`), the status line they were
-    /// last brought up to date with, and this frame's: each one's key, text, presence and lift.
-    toasts: mdshared_ui::anim::stack::Stack<String>,
-    toast_seen: Option<(String, Instant, bool)>,
-    toast_frame: Vec<(u64, String, f32, f32)>,
+    /// last brought up to date with, and this frame's: each one's key, toast, presence and lift.
+    toasts: mdshared_ui::anim::stack::Stack<Note>,
+    toast_seen: Option<StatusLine>,
+    toast_frame: Vec<(u64, Note, f32, f32)>,
+    /// This frame's toasts as drawn: each one's key, its placed toast and its presence.
+    toast_placed: Vec<(u64, RichToast, f32)>,
+    /// The toast and the part of it under the pointer, for a toast with a link.
+    toast_hover: Option<(u64, ToastHit)>,
+    /// What a toast's "Show in folder" would have shown, in a test.
+    #[cfg(test)]
+    revealed: Vec<PathBuf>,
     /// A shot part way through a motion: it moves whatever the setting and the system say.
     forced_motion: bool,
     /// The system's contrast theme as a test gives it; `None` reads the platform's answer. Only
@@ -466,6 +489,8 @@ impl App {
                 platform::double_click_time(),
                 (CLICK_SLOP, CLICK_SLOP),
             ),
+            bar_ptrs: crate::ui::BarPointers::new(),
+            update_session: None,
             cursor: CursorIcon::Default,
             last_title: String::new(),
             last_active: None,
@@ -505,6 +530,10 @@ impl App {
             toasts: crate::motion::toasts(),
             toast_seen: None,
             toast_frame: Vec::new(),
+            toast_placed: Vec::new(),
+            toast_hover: None,
+            #[cfg(test)]
+            revealed: Vec::new(),
             forced_motion: false,
             contrast: None,
             #[cfg(test)]
@@ -794,10 +823,7 @@ impl App {
                     Some(Drag::Splitter {
                         side: Side::Files,
                         ..
-                    }) | Some(Drag::Thumb {
-                        target: Scroller::Pane(Side::Files),
-                        ..
-                    })
+                    }) | Some(Drag::Bar(Scroller::Pane(Side::Files)))
                 );
                 sig((
                     common,
@@ -822,10 +848,7 @@ impl App {
                     Some(Drag::Splitter {
                         side: Side::Outline,
                         ..
-                    }) | Some(Drag::Thumb {
-                        target: Scroller::Pane(Side::Outline),
-                        ..
-                    })
+                    }) | Some(Drag::Bar(Scroller::Pane(Side::Outline)))
                 );
                 let backlinks: Vec<(&str, &str)> = self
                     .ws
@@ -845,13 +868,7 @@ impl App {
                 ))
             }
             Region::Page => {
-                let drag = matches!(
-                    ui.drag,
-                    Some(Drag::Thumb {
-                        target: Scroller::Page,
-                        ..
-                    })
-                );
+                let drag = matches!(ui.drag, Some(Drag::Bar(Scroller::Page)));
                 let missing = self.ws.active_tab().map(|t| t.is_missing());
                 let recents = if self.ws.active().is_none() {
                     sig(self.ws.recents())
@@ -988,12 +1005,12 @@ impl App {
     /// if it is leaving.
     fn sync_toasts(&mut self, now: Instant) {
         self.toasts.tick(now);
-        let line = (self.ws.status_line()).map(|s| (s.text.clone(), s.at, s.stack));
+        let line = self.ws.status_line().cloned();
         if line != self.toast_seen {
             match (&line, self.ws.status_expires()) {
                 // A message already past its time (set long before this frame) is not shown.
-                (Some((text, _, stack)), Some(until)) if until > now => {
-                    self.show_toast(text, until, *stack)
+                (Some(s), Some(until)) if until > now => {
+                    self.show_toast(Note::of(s), until, s.stack)
                 }
                 (None, _) => self.toasts.hide_all(),
                 _ => {}
@@ -1004,7 +1021,7 @@ impl App {
         if self.toasts.is_empty() {
             return;
         }
-        // The height of a toast as `Bubble::toast` makes it (the same for every text).
+        // The height of a toast as the toolkit places it (the same for every text).
         let h = mdshared_ui::overlay::TOAST_H;
         let gap = crate::motion::TOAST_GAP;
         let shown = (self.toasts).frame(&mut self.anim, crate::motion::TOASTS, |_| h, gap);
@@ -1014,15 +1031,15 @@ impl App {
             .collect();
     }
 
-    /// Shows `text` until `until`: under the others when `stack`, in their place otherwise.
-    fn show_toast(&mut self, text: &str, until: Instant, stack: bool) {
+    /// Shows `note` until `until`: under the others when `stack`, in their place otherwise.
+    fn show_toast(&mut self, note: Note, until: Instant, stack: bool) {
         if stack {
             // The shared stack makes a new toast wait for the ones above to lift, and not at all
             // when the animator does not animate (shared PR 24), so a still frame has it at once.
-            self.toasts.show(text.to_string(), Some(until));
+            self.toasts.show(note, Some(until));
             return;
         }
-        let key = self.toasts.replace_newest(text.to_string(), Some(until));
+        let key = self.toasts.replace_newest(note, Some(until));
         let others: Vec<u64> = (self.toasts.current())
             .map(|(k, _)| k)
             .filter(|k| *k != key)
@@ -1148,6 +1165,8 @@ impl App {
         // Overlays: lay them out, then redraw every region under them if they or those changed.
         let pal = self.pal;
         let mut bubbles = Vec::new();
+        let hints_before;
+        let mut toasts = std::mem::take(&mut self.toast_placed);
         {
             let mut p = Painter::new(&mut self.screen, &mut self.gfx, self.scale);
             let page = self.areas.page;
@@ -1157,14 +1176,15 @@ impl App {
             // The toasts, each lifted above the ones under it to a whole device pixel (so its
             // text stays on the grid), at its presence. One that would reach above the page
             // (a short window) is left out, except the bottom one: a window however short still
-            // shows its one status.
-            for (_, text, t, lift) in &self.toast_frame {
-                let mut b = Bubble::toast(&mut p, text, page);
-                b.rect.y = toast_y(b.rect.y, *lift, self.scale);
-                if *lift > 0.0 && b.rect.y < page.y + crate::motion::TOAST_GAP {
+            // shows its one status. Drawn after the link hint and before the tip.
+            hints_before = bubbles.len();
+            toasts.clear();
+            for (key, note, t, lift) in &self.toast_frame {
+                let r = note.place(&mut p, page, *lift, self.scale);
+                if *lift > 0.0 && r.rect.y < page.y + crate::motion::TOAST_GAP {
                     continue;
                 }
-                bubbles.push((b, *t));
+                toasts.push((*key, r, *t));
             }
             // The tip fades in as it shows (`motion::TIP`), and goes at once. One name for
             // every tip: a neighbour's, shown at once while one shows, is there at once.
@@ -1190,6 +1210,7 @@ impl App {
                 _ => b.bounds(),
             })
             .collect();
+        bounds.extend(toasts.iter().map(|(_, r, _)| r.presence_bounds()));
         bounds.extend(card.iter().map(crate::preview::Layout::bounds));
         if let Some(popup) = &self.ui.popup {
             // Everything a menu touches as it fades in, its shadow and its drop included.
@@ -1227,6 +1248,19 @@ impl App {
                     )
                 })
                 .collect::<Vec<_>>(),
+            toasts
+                .iter()
+                .map(|(key, r, t)| {
+                    (
+                        *key,
+                        r.rect.x.to_bits(),
+                        r.rect.y.to_bits(),
+                        r.rect.w.to_bits(),
+                        t.to_bits(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            self.toast_hover,
             card.as_ref().map(crate::preview::Layout::key),
             self.ui.popup.as_ref().map(|p| {
                 (
@@ -1321,6 +1355,19 @@ impl App {
                     .is_some_and(|rr| under.iter().any(|b| overlaps(*b, rr)))
         });
         let draw_overlays = !bounds.is_empty() && (overlay_changed || any_under_dirty || self.full);
+        // A frosted menu lays down the blurred copy it took when it opened: content drawn anew
+        // where its blur reads (a region whose own state changed, not one redrawn only because
+        // the menu over it changed) is a new picture under it, and it takes a new copy.
+        if let Some(popup) = self.ui.popup.as_mut() {
+            let reach = popup.glass_reach();
+            let changed = self.full
+                || REGIONS.iter().any(|&r| {
+                    dirty[r.index()] && self.areas.region(r).is_some_and(|rr| overlaps(rr, reach))
+                });
+            if changed {
+                popup.under_changed();
+            }
+        }
         if overlay_changed || any_under_dirty {
             for r in REGIONS {
                 if let Some(rr) = self.areas.region(r)
@@ -1444,16 +1491,32 @@ impl App {
                     // At rest (1) each is `draw_in`, pixel for pixel; the hover fill of a row
                     // fades in on the row the pointer or the keys reach (`draw_in_animated`).
                     self.anim.group(crate::motion::MENUS);
-                    popup.draw(c.p, &pal, room, self.menu_t, &mut self.anim);
+                    popup.draw(c.p, &pal, room, self.menu_t, menus_moving, &mut self.anim);
                     self.anim.ungroup();
                     menus_drawn = true;
                 }
-                for (b, t) in &bubbles {
-                    if *t >= 1.0 {
-                        b.draw(c.p, &pal);
+                let draw_bubble = |p: &mut Painter, b: &Bubble, t: f32| {
+                    if t >= 1.0 {
+                        b.draw(p, &pal);
                     } else {
-                        b.draw_presence(c.p, &pal, *t);
+                        b.draw_presence(p, &pal, t);
                     }
+                };
+                for (b, t) in &bubbles[..hints_before] {
+                    draw_bubble(c.p, b, *t);
+                }
+                for (key, r, t) in &toasts {
+                    let hover = (self.toast_hover)
+                        .filter(|(k, _)| k == key)
+                        .map(|(_, part)| part);
+                    if *t >= 1.0 {
+                        r.draw(c.p, &pal, hover);
+                    } else {
+                        r.draw_presence(c.p, &pal, *t, hover);
+                    }
+                }
+                for (b, t) in &bubbles[hints_before..] {
+                    draw_bubble(c.p, b, *t);
                 }
                 if let Some(l) = &card {
                     crate::preview::draw(l, c.p, &pal);
@@ -1539,6 +1602,7 @@ impl App {
                 }
             }
         }
+        self.toast_placed = toasts;
         // A pane left undrawn keeps its chevrons: a folder clicked on a later frame turns from
         // where it was drawn, instead of being taken for new (and shown at rest).
         if !files_drawn {
@@ -2829,7 +2893,16 @@ fn shot(mut app: App, path: &Path) -> i32 {
     }
     let moving = early.or_else(|| app.args.motion_at.map(|ms| (start_moving(&mut app), ms)));
     if let Some(text) = last_toast {
-        app.ws.confirm(text);
+        let file = || PathBuf::from(text);
+        match app.args.toast_kind.as_deref() {
+            Some("done") => app.ws.confirm_done(text),
+            Some("warn") => app.ws.warn(text),
+            Some("export") => app
+                .ws
+                .set_status_action(text, NoteAction::ShowInFolder(file())),
+            Some("library") => app.ws.set_status_action(text, NoteAction::Open(file())),
+            _ => app.ws.confirm(text),
+        }
     }
     if flip.is_some() {
         app.key_named(KeyName::Space, None);
@@ -2923,6 +2996,52 @@ fn meet(a: Rect, b: Rect) -> Rect {
 /// whole number of device pixels at `scale`, so its text stays on the grid it has at rest.
 fn toast_y(rest: f32, lift: f32, scale: f32) -> f32 {
     rest - (lift * scale).round() / scale
+}
+
+/// How far above the page's bottom a toast stands: the toolkit's room under a toast
+/// (`Bubble::toast`, `Toast::place`), private there.
+const TOAST_BOTTOM: f32 = 28.0;
+
+/// A toast as the window shows it: the toolkit's `overlay::Toast` (its text, and a glyph or a
+/// link), and what its link does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Note {
+    pub toast: Toast,
+    pub action: Option<NoteAction>,
+    /// Text alone: placed and drawn exactly as `Bubble::toast` is.
+    plain: bool,
+}
+
+impl Note {
+    fn of(s: &StatusLine) -> Note {
+        let mut toast = Toast::new(s.text.clone());
+        if let Some(g) = s.glyph {
+            toast = toast.glyph(g);
+        }
+        if let Some(a) = &s.action {
+            toast = toast.action(a.label());
+        }
+        Note {
+            toast,
+            action: s.action.clone(),
+            plain: s.glyph.is_none() && s.action.is_none(),
+        }
+    }
+
+    /// The toast placed at the bottom centre of `page`, `lift` logical px above its place at
+    /// rest, moved by whole device pixels (`toast_y`).
+    fn place(&self, p: &mut Painter, page: Rect, lift: f32, scale: f32) -> RichToast {
+        let (cx, w) = (page.cx(), page.w - 32.0);
+        let rest = page.bottom() - TOAST_BOTTOM;
+        if self.plain {
+            // Text alone draws from its card's rectangle only, so it moves as a bubble did.
+            let mut r = self.toast.place(p, cx, rest, w);
+            r.rect.y = toast_y(r.rect.y, lift, scale);
+            return r;
+        }
+        let up = (lift * scale).round() / scale;
+        self.toast.place(p, cx, rest - up, w)
+    }
 }
 
 /// A shot from here on moves, as a window does, on a clock set by hand: the frame drawn now is
@@ -3108,7 +3227,7 @@ pub fn run() -> i32 {
         return check_update();
     }
     if args.install_update {
-        return mdshared_app::updater::install_and_restart(&updater::APP, &updater::fetch);
+        return mdshared_app::updater::install_and_restart_guarded(&updater::APP, &updater::fetch);
     }
     let explicit = std::env::var_os("MDVIEW_SETTINGS").map(PathBuf::from);
     // A shot never touches the user's session; it may use a scratch one named by MDVIEW_SETTINGS.

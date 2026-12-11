@@ -317,14 +317,7 @@ pub fn draw_page(c: &mut Ctx, ws: &mut Workspace, ui: &Ui, r: Rect, bars: Bars) 
     crate::codebtn::draw(c, ws, ui, vr);
     if let Some((track, thumb)) = scrollbar(vr, total, h as f32, scroll) {
         let hit = Hit::ScrollBar(Scroller::Page);
-        let active = c.hover == Some(hit)
-            || matches!(
-                ui.drag,
-                Some(Drag::Thumb {
-                    target: Scroller::Page,
-                    ..
-                })
-            );
+        let active = c.hover == Some(hit) || matches!(ui.drag, Some(Drag::Bar(Scroller::Page)));
         draw_scrollbar(c.p, &pal, track, thumb, active);
         c.hit(hit, track);
     }

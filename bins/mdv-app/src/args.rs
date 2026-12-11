@@ -107,6 +107,9 @@ pub struct Args {
     /// `--toast <text>`, said once or more: the status messages a shot shows as toasts, the
     /// last one coming in with `--motion-at`, the others already at rest above it.
     pub toasts: Vec<String>,
+    /// `--toast-kind done|warn|export|library`: the shot's last `--toast` as a copy's tick, a
+    /// refusal's warning, an export's "Show in folder" link or a library note's "Open" link.
+    pub toast_kind: Option<String>,
     /// `--motion-at <ms>`: what a shot's `--turn`, last `--toast` or `--flip-setting` sets
     /// moving, that long into its motion.
     pub motion_at: Option<u64>,
@@ -326,6 +329,7 @@ impl Args {
                 "--menu-at" => out.menu_at = value(&a).and_then(|v| v.parse().ok()),
                 "--turn" => out.turn = value(&a),
                 "--toast" => out.toasts.extend(value(&a)),
+                "--toast-kind" => out.toast_kind = value(&a),
                 "--motion-at" => {
                     out.motion_at = value(&a)
                         .and_then(|v| v.parse::<u64>().ok())

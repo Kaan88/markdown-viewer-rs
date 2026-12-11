@@ -11,6 +11,212 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Toolkit pin ce0a195 and the toolkit's pieces (2026-12-11, branch `feat/toolkit-pieces`, not released)
+
+Phase 1 of mdedit's `docs/work-plan-2026-12.md`, mdview's half: the pin moves on, then the pieces
+`docs/toolkit-suggestions-2026-12.md` lists for 2026-12-11 are taken, one commit each.
+
+**Budgets** (`docs/measurements/2026-12-11-toolkit-pieces-against-main.md`, the release builds
+of `main` and of this branch, 9 interleaved runs, the PC somewhat busy): first frame 87 and
+81 ms, private memory 26.0 and 26.05 MiB, no CPU at idle, scroll frame median 0.93 and 0.89 ms
+(p90 1.72 and 1.61): level, inside every budget. `mdview.exe` +135.5 KiB (+1.3 %).
+
+**Shots** at the head against `main`: 222 PNGs (`shots-check.sh`: 170 wanted, 0 bad); 187
+byte-identical; the 25 menu shots move (frosted, below); 10 are new (`menu-frosted-*`,
+`toast-done-*`, `toast-warn-*`, `toast-export-*`, `toast-library-*`). Between runs the shots of
+the toolkit's own edit menus (`palette-field-menu-*`, `present-overview-menu-*`) moved once and
+back: their Paste row follows what the system clipboard holds, which another program changed
+during one run.
+
+Not verified: by hand in a real window (frosted menus over a moving page, a held scrollbar, a
+toast's link); Linux and macOS (CI only); a real update through the guarded session; the macOS
+feature built on a Mac; the installer's `[UninstallDelete]`. After merging: the toolkit's
+`docs/CATALOGUE.md` names mdview at an older pin; a pull request there moves it to `ce0a195`.
+
+### The pin
+
+The pin moves from `2ce2ec5` to `ce0a195568db937bee836fa49721000bef936e16`, the toolkit's `main`
+on 2026-12-11 (merge of #359), in the seven keys of `bins/mdv-app/Cargo.toml` and the three of
+`bins/mdv-bench/Cargo.toml`. In it, from the toolkit's `docs/CHANGES.md`:
+
+- **Frosted menus** (#349): opt-in (`menu::Look::glass`); taken in the next commit, below.
+  `MenuStrip::joined` (the menu bar's open title joined to its menu) does not apply: mdview has
+  no menu bar, only its main menu button.
+- **Long lines coloured in pieces** (#358): opt-in on `mdshared-highlight`'s `LineHighlighter`,
+  an editor's piece. mdview does not use the line highlighter at all (the page's code blocks
+  are the renderer's), so it is not taken and cannot reach the app.
+- **A cargo build is told by cargo's lock file** (#359): `cargo_built` also takes the profile
+  folder's `.cargo-lock` (or `.cargo-build-lock`) as cargo's mark. This fixes the caveat of the
+  pin `2ce2ec5` (next section): with this PC's global `build-dir`, `target\release\mdview.exe`
+  no longer counts as an installed copy. Checked here: after the build, `target\release` holds
+  `.cargo-lock`. Not run: a session start of the development build to see it skip the updater
+  (it could hand over to a running mdview of the owner's).
+- **No deprecation** in the range and no warning at `-D warnings`; no `allow` added.
+- **`Cargo.lock`**: only the ten toolkit packages' source revision changes; no package is added,
+  removed or moved (the toolkit's manifests did not change in `2ce2ec5..ce0a195`).
+- **Shots**: all 212 PNGs of `tests/shots.sh` byte-identical between the two pins
+  (`shots-check.sh`: 160 wanted, 0 bad).
+
+### Frosted menus (toolkit #349)
+
+Every menu of the window (the main menu and its Open recent, the tab, page, find-box and
+library-group menus: everything opened as a `ui::Popup`) is drawn in `ui::menu_look()`, the
+toolkit's rounded look with `glass = Some(menu::Glass::DEFAULT)`: its fill is the page under it,
+blurred (16 px) and tinted with the palette's popup colour by at least 0.40, more where the text
+needs it. The toolkit's own menus inside its screens (the palette's and the list of slides' edit
+menus, the Settings dropdowns) are not the app's to style and stay opaque.
+
+- **When the copy is taken again.** The menu takes its blurred copy once when it opens and lays
+  it down on later frames. `App::paint_frame` calls `Popup::under_changed` when a region whose
+  own state changed (its signature, the workspace's dirty flag, a turning chevron, a resize, a
+  theme fade) lies within the menu's reach (`Popup::glass_reach`: its presence bounds and three
+  blur radii and the copy's 8 px beyond). A region redrawn only to clean it under a changed menu
+  (the lit row moved) is not a change under the menu, so a pointer moving over the rows takes no
+  new copy. The app draws a cascade's menus one by one (for their own entrances), so it does what
+  the toolkit's cascade draw would: the submenu takes a new copy when what its parent draws
+  changed (`ui::parents_sig`: place, lit row, scroll, access keys, presence) or a hover fill is
+  fading.
+- **High contrast keeps solid menus.** The toolkit makes a menu opaque only when it is told the
+  contrast theme is on (`Menu::set_high_contrast`); mdview never told its menus before. Now
+  `App::show_popup`, which every opening goes through, passes `App::high_contrast()`: the menu is
+  opaque, and its lit row is the contrast theme's Highlight, as in Settings. The read is
+  `platform::system_high_contrast`, false on Linux without asking. A still run (shots, tests)
+  reads false, so every menu shot is frosted.
+- **Not applicable:** `MenuStrip::joined` (no menu bar); a composition layer's slot (mdview runs
+  its own winit loop and has no layers, so a menu is never over one).
+- **Cost** (`menu_glass_tests::menu_opening_frame_cost`, release, 1280x800 logical, the whole
+  frame with the page under the menu, medians of 41 openings; the PC was busy, CPU at about
+  90 % with other sessions' builds):
+
+  | | opening frame, opaque | opening frame, frosted | a later frame (lit row moved) |
+  |---|---|---|---|
+  | page menu, scale 1 | 0.66 ms | 1.19 ms | 0.60 ms |
+  | main menu, scale 1 | 1.91 ms | 3.81 ms | 1.92 ms |
+  | page menu, scale 1.5 | 1.49 ms | 2.72 ms | 1.42 ms |
+  | main menu, scale 1.5 | 4.49 ms | 8.31 ms | 4.31 ms |
+
+  Frosting adds 0.5 to 1.9 ms at scale 1 and 1.2 to 3.8 ms at 1.5 to the one frame that opens a
+  menu (and to a frame after `under_changed`); later frames cost what they did. Against the 4 ms
+  of a scroll frame: the main menu's opening frame is 3.8 ms at scale 1 and 8.3 ms at 1.5 (4.5 ms
+  opaque there already). It is one frame per opening, not a scroll frame; nothing is added to a
+  frame with no menu open, nor to the launch.
+- **Tests** (`app/menu_glass_tests.rs`): one copy at opening and none while the lit row moves,
+  a new one when the page under it is drawn anew; opaque under the contrast theme; a submenu's
+  new copy when its parent's lit row moves. Each fails with its fix undone (checked).
+- **Shots**: the 25 menu shots move (the fill under each menu); new `menu-frosted-light` and
+  `-dark`, the page menu over a heading and a table of `everything.md`, the text blurred under it
+  (looked at, both themes).
+
+### Scroll bars that keep paging while held (`scroll::BarPointer`)
+
+The page's, the Files and Outline panes' and a dialog list's scrollbars are driven by the
+toolkit's `scroll::BarPointer`, one per scroller (`ui::BarPointers`, on `App`). `Drag::Thumb`
+(with its `f32` grab) and `App::thumb_to` are gone; a press the bar takes is `Drag::Bar(target)`.
+Each call builds the bar's `Viewport` and `Bars` from `scroll_geom` (`App::bar_view`) and writes
+the offset back with `set_scroll`.
+
+- A press on the track pages towards it at once by 90 % of the view, as before (the pointer's
+  `overlap` is set to a tenth of the view at each press), and while the button is held pages
+  again after 200 ms, then every 50 ms (`App::bar_tick` from `App::timers`, which wakes at the
+  pointer's `deadline`), until the thumb reaches the pointer or the end. The bar stays drawn
+  active while its track is held.
+- The thumb is held where it was taken and dragged in `f64`.
+- `App::end_held` (focus lost) lets go of every bar: a held track stops, a dragged thumb stays.
+- **Tests** (`app/bar_tests.rs`): holding the page's track pages again after 200 ms and stops with
+  the thumb at the pointer, before the end (fails with the repeat undone); a lost focus stops a
+  held track and a later release does nothing (fails without the `let_go` in `end_held`); a
+  dragged thumb moves the page from where it was taken and stays after a lost focus.
+- No visible change at rest: the shots are byte-identical to the frosted-menus commit's.
+
+### The toolkit's toasts (`overlay::Toast`)
+
+The toasts are the toolkit's `overlay::Toast`, placed with `Toast::place` and drawn with
+`RichToast::draw` / `draw_presence`. The stack is still `anim::Stack`, now of `app::Note` (the
+`Toast` and the link's `NoteAction`), made by `motion::toasts()` with the document's toast
+motion, three at most drawn, a new one waiting for the lift. `toast_stack_new` and the drawing
+call `toast_stack` were not taken, because they would change what is drawn: `toast_stack_new`
+moves with the fluent motion, not the document's `TOAST` pair the app's shots and tests are
+timed to, and `toast_stack` places a lifted toast at a fractional lift (the app moves it by whole
+device pixels, `toast_y`), never leaves out a toast that would reach above the page
+(`toasts-short-*`), and draws from the top down. Its stack is also fixed to `Toast`, so the app
+could not keep what a link does beside it. The app runs its own frame loop over the pieces
+(`Note::place`, `TOAST_BOTTOM` = the toolkit's private 28 px, guarded by a test).
+
+- **First, no visible change**: every message moved onto `Toast` as text alone; the 214 shots
+  were byte-identical to the previous commit's (`toast-*`, `toasts-stacking-*`,
+  `toasts-short-*` included). Test `toast_tests::a_plain_toast_stands_where_the_bubble_stood`
+  (scales 1, 1.25, 1.5; lifts whole and fractional).
+- **Then the glyphs and links.** `StatusLine` gains `glyph` and `action` (`NoteAction`):
+  `Workspace::confirm_done` puts the toolkit's `glyph::CHECK` before every copy's confirmation
+  ("Copied", "Code copied", "Link address copied", "Formula/Diagram source copied", "File path
+  copied", the crash report's); `Workspace::warn` puts `glyph::WARN` before "Could not open
+  <address>" and "Could not open the browser to print"; `Workspace::set_status_action` adds a
+  link: "Show in folder" after "Exported to <file>" (`platform::reveal_in_file_manager`) and
+  "Open" after "“<note>” is in <group> now." (opens the group's library file in a tab). Only a
+  toast that is there and has a link takes the pointer (`App::toast_at`: the link underlined
+  under it, a pointer cursor, the press its own); a toast of text alone lets presses and hover
+  through to the page, as before. A press on the link does it and the toast goes
+  (`App::toast_act`). No close button and no countdown: a toast still leaves of itself.
+  Shot flag `--toast-kind done|warn|export|library` for the last `--toast`.
+- **Tests** (`app/toast_tests.rs`, `library_tests`): a copy's tick (through the code block's
+  Copy, which a test runs without the clipboard); a refusal's warning; an export's link hovered,
+  pressed (the file is "shown", recorded in a test) and the toast gone, the press not reaching
+  the page; a plain toast letting the press through; the library note's "Open" opening the
+  group's file. Each fails with its change undone (checked, with the placement test against a
+  wrong `TOAST_BOTTOM`).
+- **Shots**: the existing toast shots are unchanged (their `--toast` is still a plain message);
+  new `toast-done-*`, `toast-warn-*`, `toast-export-*` and `toast-library-*`, light and dark,
+  looked at: the tick and the warning sign in the muted ink before the text, the link in the
+  accent after it.
+
+### One list for a lost press (`press::let_go_all`, W13)
+
+`App::end_held` lets go of the find box's pointer, the scrollbars' `BarPointers` and the open
+palette in one `press::let_go_all` list (each is the toolkit's `press::LetGo`), so a model added
+later goes into the list. Beside it, as before: the workspace's own press, the presentation's
+two, `ui.pressed` and Settings' `cancel` (its answer must be acted on). `press::Armed` for the
+title-row buttons was not taken (it would replace `ui.pressed` and its hit-testing, not only a
+call). No visible change. Tests: the palette's (`toolkit_routes_tests`, fails with the palette
+left out of the list) and the new `losing_the_focus_ends_a_drag_in_the_find_box` (fails with the
+find box's pointer left out); the bars' in `bar_tests`.
+
+### macOS: an update that cannot swap the bundle in one step fails (`exchange-required`)
+
+`bins/mdv-app/Cargo.toml` has a `[target.'cfg(target_os = "macos")'.dependencies]` entry for
+`mdshared-app` at the same rev with `features = ["exchange-required"]`; Cargo joins it to the
+plain entry. The owner's rule: such an update fails and leaves the installed bundle (see
+`docs/UPDATE.md`, "macOS"). Checked with `cargo tree --target <triple> -e features -i
+mdshared-app`: on for `aarch64-apple-darwin` and `x86_64-apple-darwin`, off for Windows and
+Linux; `Cargo.lock` unchanged. Not built on a Mac here; no test of its own (the toolkit's
+bundle tests cover the refusal), CI's Mac jobs build it.
+
+### The safer Windows updater (`updater::Guarded`, toolkit CS19)
+
+`updater::session()` makes `Guarded::new(APP, installed_files())`; `App::update_session` makes it
+once (at launch for a window with a session, else at the first Update) and keeps it. The launch
+thread calls `session.clean_up()` (skipped when the session could not be made) and then the
+same check as before; `install_update` calls `session.spawn_install`, whose
+`Result<(), InstallError>` comes back as the new `Wake::Installed` and goes to
+`Workspace::update_finished_guarded`; a session that could not be made answers the Update button
+with its error at once. `--install-update` is `install_and_restart_guarded`. `Guarded::install`
+records the version in the installed-apps entry itself, so `updater::record_version` is gone.
+The lock file `mdview.exe.lck` is the app's, not the installer's: `packaging/windows/mdview.iss`
+names it under `[UninstallDelete]` so an uninstall removes it (not run: the installer was not
+built here).
+
+- **Plain words** (`updater::refusal`): `Busy` "Another mdview is installing an update. Try again
+  in a moment."; `InstallerRequired` "This copy of mdview cannot update itself. Run the mdview
+  installer to update it."; `InstallationChanged` "mdview was updated or reinstalled since this
+  window opened. Close and reopen mdview to update."; anything else keeps "The update could not
+  be installed. Nothing was changed." The offer stays in the bar.
+- **Not taken:** `Guarded::spawn_at_launch`, which would also restore a missing engine from the
+  manifest at launch (a new download the app has not done before); the launch keeps its own
+  thread with the guarded clean-up.
+- **Tests** (`app/update_tests.rs`): `Busy`, `InstallationChanged`, `InstallerRequired`,
+  another failure and success, each fed through `Wake::Installed`, with the words said and the
+  bar's stage. The three refusals fail without `updater::refusal` (checked). Not faked: a real
+  lock held by another process or a replaced executable (the toolkit's own tests run those).
+
 ## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
 
 The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the
@@ -61,8 +267,10 @@ are listed in `docs/toolkit-suggestions-2026-12.md` (its 2026-12-11 section) and
   `target\release` and checks GitHub at launch, and Update would try to replace it. Every
   `--no-session` start (all shots, tests and measurements) skips the updater. The test
   `a_cargo_build_does_not_update_itself` still passes only because a test binary runs from the
-  build directory, which has the tag. This holds until a toolkit fix (being made there) is
-  pinned; nothing in mdview works around it.
+  build directory, which has the tag. **Fixed by the toolkit's #359, in the pin `ce0a195`** (see
+  the section above): cargo's lock file in the profile folder (`target\release\.cargo-lock`,
+  which cargo opens on every build) now marks a cargo build as well as the tag, so a development
+  build stops cleaning up and checking at launch. Nothing in mdview worked around it.
 - **Shots**: 210 at both pins (`tests/shots.sh`, `shots-check.sh` 158 wanted, 0 bad); 207
   byte-identical; the three that differ are explained above (`emoji-light`, 167 pixels around the
   keycap; the two focus shots, the box's border).

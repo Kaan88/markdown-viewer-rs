@@ -86,6 +86,10 @@ shot menu-tab --dark --menu tab "$fx/showcase.md" "$fx/tables.md"
 shot menu-tab-light --light --menu tab "$fx/showcase.md" "$fx/tables.md"
 shot menu-page --light --menu page "$fx/showcase.md"
 shot menu-find --light --find the --menu find "$fx/showcase.md"
+# Menus are frosted (toolkit #349): the page's context menu over a heading and a table, the text
+# under it blurred and tinted, in both themes.
+shot menu-frosted-light --light --size 1000x700 --menu page "$fx/everything.md"
+shot menu-frosted-dark --dark --size 1000x700 --menu page "$fx/everything.md"
 # The main menu 21 ms into its fade-in, about half there and 3 px above its place (the only
 # shots that move: --menu-at runs the motion on a clock set by hand).
 shot menu-main-fading-light --light --menu main --menu-at 21 "$fx/showcase.md"
@@ -104,6 +108,16 @@ shot toasts-stacked-light --light --toast "Copied" --toast "Link copied" "$fx/sh
 # Three toasts in a short window: the one that would reach above the page is left out.
 shot toasts-short-light --light --size 520x220 --toast "Copied" --toast "Link copied" --toast "Code copied" "$fx/showcase.md"
 shot toasts-short-dark --dark --size 520x220 --toast "Copied" --toast "Link copied" --toast "Code copied" "$fx/showcase.md"
+# The toolkit's toast (overlay::Toast): a tick on a copy, a warning on a link that could not be
+# opened, and the link after an export ("Show in folder") and after adding to the library ("Open").
+shot toast-done-light --light --toast "Copied" --toast-kind done "$fx/showcase.md"
+shot toast-done-dark --dark --toast "Copied" --toast-kind done "$fx/showcase.md"
+shot toast-warn-light --light --toast "Could not open https://example.com/a-page" --toast-kind warn "$fx/showcase.md"
+shot toast-warn-dark --dark --toast "Could not open https://example.com/a-page" --toast-kind warn "$fx/showcase.md"
+shot toast-export-light --light --toast "Exported to showcase.html" --toast-kind export "$fx/showcase.md"
+shot toast-export-dark --dark --toast "Exported to showcase.html" --toast-kind export "$fx/showcase.md"
+shot toast-library-light --light --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
+shot toast-library-dark --dark --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
 
 # Every dialog.
 shot dialog-about-dark --dark --dialog about "$fx/showcase.md"
