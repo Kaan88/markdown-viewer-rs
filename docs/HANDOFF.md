@@ -61,7 +61,20 @@ so a large file, a slow disk or a save in progress held the window still. The co
   result arriving later is dropped; a tab closed while its file is read takes nothing, and a new
   tab in its place gets its own file; a reload on the worker keeps the reading position; a change
   seen while the file is read is read after; the first frame waits until its deadline; a line
-  asked for while loading is gone to; errors are what they were.
+  asked for while loading is gone to; errors are what they were. Each fails with its piece
+  undone (checked): `open` reading in-line (the open, window, closed-tab, stale, wait and line
+  tests), a reload ignored while one is under way, no stale mark, the reload's arrival without
+  `install_document`'s remap, `wait_loads` not waiting, no `Reveal::Line`, a failed open keeping
+  its tab. The closed-tab test has no undo of its own: the load lives in the tab and goes with it.
+- **Shots**: the 222 PNGs of `main` are byte-identical; new `loading-light` and `loading-dark`
+  (looked at): the tab "showcase.md" and the command bar as usual, the page empty in the page
+  colour, no outline.
+- **Budgets** (`docs/measurements/2026-12-11-background-load-against-main.md`, 9 interleaved
+  runs, the PC busy): first frame 80 and 77 ms, private memory 26.0 and 26.1 MiB, no CPU at
+  idle, scroll median 0.81 and 0.89 ms: level. `mdview.exe` +25.5 KiB. A keystroke is not on
+  this path.
+- **Not verified**: by hand in a real window with a slow file (a network drive, a file being
+  written); Linux and macOS (CI only).
 
 ## Toolkit pin ce0a195 and the toolkit's pieces (2026-12-11, branch `feat/toolkit-pieces`, not released)
 
