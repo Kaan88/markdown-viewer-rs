@@ -61,7 +61,9 @@ them without reading the toolkit's notes.
 **Overturned by.** The toolkit changing where the order is kept, or the owner wanting the
 order in an app's settings instead of with the folder.
 **From.** The toolkit's `docs/features/library-sort-ages-manual.md` at `2fe67cb`, "Where things
-are kept, and why".
+are kept, and why". mdedit records the same choices as its D-328 (the sort in the Notes head,
+kept in `library.ini`), D-329 (opens in `opened.ini`), D-330 ("created" is the birth time,
+which a save on macOS and Linux renews) and D-331 (the manual drag between rows).
 
 ## D-003 — 2026-12-11 — The sort menu speaks English, because mdview does
 
@@ -88,7 +90,8 @@ is told by the tree it sits under, while the age is not told anywhere else.
 **Overturned by.** The owner wanting both (the age beside the folder, or the folder beside the
 age, room allowing), or the pane growing a group name per row.
 **From.** The brief of 2026-12-11, item 3: "if the pane shows no group name per row, put the
-age at the row's right end, greyed; say which".
+age at the row's right end, greyed; say which". mdedit took the same trade (the age where the
+note's folder was; the search naming the group) as its D-327.
 
 ## D-005 — 2026-12-11 — The drag stays in the pane, and the writes go through the toolkit
 
@@ -109,4 +112,5 @@ files are written only through the toolkit's functions.
 **Overturned by.** The pane growing taller than its window in practice (then the drag wants
 auto-scroll), or the owner wanting drags across sorts.
 **From.** The brief of 2026-12-11, item 5; the toolkit's `dnd` module note and
-`docs/features/library-sort-ages-manual.md` at `2fe67cb`.
+`docs/features/library-sort-ages-manual.md` at `2fe67cb`. mdedit's drag is its D-331, the same
+model beside the same writers.

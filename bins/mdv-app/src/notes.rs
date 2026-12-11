@@ -1,12 +1,14 @@
-//! The Notes face of the Files pane: mdedit's notes library, read-only, and the one write the
-//! viewer makes to it, "Add this file to the notes library…".
+//! The Notes face of the Files pane: mdedit's notes library in the viewer, written to only
+//! through the shared writers (adding a file, and the Manual sort's drags; the open log is
+//! the toolkit's `record_open`).
 //!
 //! The library is mdedit's: its folder is named by `library_dir` in mdedit's `settings.ini`,
 //! found and read by [`mdshared_app::library::put`], and its rows are the shared
 //! [`mdshared_app::library::tree`]. Nothing here reads the library at launch: the folder is
 //! looked at once, on a helper thread once the window runs ([`find_library`]; is there one, so
 //! the head offers the face), and read when the face is first shown, and again on Refresh or
-//! after an add. There is no timer and no watcher.
+//! after an add, with the sort (`library.ini`) and the times beside it. There is no timer and
+//! no watcher.
 //!
 //! A build never reads the owner's library by accident (mdedit D-067): with no session (a shot,
 //! `--no-session`) or with a scratch `MDVIEW_SETTINGS`, the library is found only through an
@@ -782,8 +784,8 @@ fn row_side_text(
 pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Rect) {
     let pal = *c.pal;
     draw_head_row(c, ui, r, "NOTES");
-    // The sort button, left of Refresh, while the library is shown.
-    if ui.notes.on {
+    // The sort button, left of Refresh, while the library folder is there to be sorted.
+    if ui.notes.on && ui.notes.available {
         let b = Rect::new(r.right() - 2.0 * HEAD_ACTION, r.y + 6.0, 28.0, 28.0);
         if let Some(fill) = c.fill_for(Hit::NotesSort, false, false) {
             c.p.rbox(b, 5.0, fill);
