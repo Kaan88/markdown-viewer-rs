@@ -1,6 +1,6 @@
 # CI and releases (GitHub Actions)
 
-Two workflows live in `.github/workflows/`. Nothing here needs a secret: the repository, the
+Four workflows live in `.github/workflows/`. Nothing here needs a secret: the repository, the
 forks of winit and softbuffer and the shared crates are all public, and the release job uses the
 default `GITHUB_TOKEN`.
 
@@ -29,6 +29,20 @@ The Rust toolchain is pinned in the workflows (`RUST_TOOLCHAIN`, 1.99.1) with
 `dtolnay/rust-toolchain`; there is no `rust-toolchain.toml`, so a local build keeps using
 whatever Rust is installed. `Swatinem/rust-cache` caches the registry and `target`. The Linux job
 installs the system packages the build links against (the list of `packaging/linux/Dockerfile`).
+
+## audit.yml and the pinned actions
+
+`audit` runs `cargo audit` (cargo-audit 0.23.0, a prebuilt binary installed by
+`taiki-e/install-action`, itself pinned by commit) on `Cargo.lock` against the RustSec advisory
+database. It runs on a push to `main`, on every pull request and every Monday, and by hand; it is
+a separate workflow so the weekly run does not start the build matrix. An advisory fails the run.
+Do not silence one: update the crate, or, for an advisory that does not apply, ignore it in
+`.cargo/audit.toml` with the reason in a comment. cargo-audit's version is in `audit.yml`; move it
+by hand.
+
+Every `uses:` in every workflow is pinned to a full commit SHA with the tag in a trailing comment
+(`dtolnay/rust-toolchain` to a commit of `master`; the toolchain comes from its `toolchain:` input).
+Dependabot's `github-actions` entry moves the SHAs. When adding an action, pin it the same way.
 
 ## release.yml: the release
 
