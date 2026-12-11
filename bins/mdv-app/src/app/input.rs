@@ -196,12 +196,24 @@ impl App {
         }
     }
 
-    /// Shows `path` in the system's file manager (a test records it instead).
-    fn reveal(&mut self, path: &Path) {
+    /// Shows `path` in the system's file manager (a test records it instead). When it cannot be
+    /// shown (the file was deleted or moved since), a warning says so.
+    pub(super) fn reveal(&mut self, path: &Path) {
         #[cfg(test)]
-        self.revealed.push(path.to_path_buf());
+        let shown = {
+            self.revealed.push(path.to_path_buf());
+            !self.reveal_fails
+        };
         #[cfg(not(test))]
-        platform::reveal_in_file_manager(path);
+        let shown = platform::reveal_in_file_manager(path);
+        if !shown {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            self.ws
+                .warn(&format!("Could not show {name} in its folder"));
+        }
     }
 
     /// The pointer is at `at` over `hit`: the tooltip waits for it to rest there (the owner's

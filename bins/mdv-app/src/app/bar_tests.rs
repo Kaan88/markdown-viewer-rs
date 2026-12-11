@@ -95,3 +95,53 @@ fn a_dragged_thumb_moves_the_page_and_a_lost_focus_keeps_it_there() {
     a.pointer_moved(thumb.cx(), thumb.y + 304.0);
     assert_eq!(a.ws.scroll(), dragged, "the drag ended with the focus");
 }
+
+/// The same hold on the Outline pane's track: it pages at once, again after 200 ms, and stops
+/// once the thumb reaches the pointer. It runs on its own pointer (`BarPointers`) and its own
+/// place in the timer loop, so the page's test does not cover it.
+#[test]
+fn holding_the_outline_track_pages_again_after_200_ms_and_stops_at_the_pointer() {
+    let mut a = app(&["everything.md"]);
+    let side = Scroller::Pane(Side::Outline);
+    let track = a
+        .hit_rect(Hit::ScrollBar(side))
+        .expect("the outline scrolls");
+    let (x, y) = (track.cx(), track.y + track.h * 0.9);
+    let view = a.ui.panes.outline_view;
+    let max = a.ui.panes.outline_content - view;
+    assert!(
+        max > view,
+        "the outline needs more than two pages for this test"
+    );
+    a.pointer_moved(x, y);
+    let t0 = Instant::now();
+    a.left_press();
+    let first = a.ui.panes.outline_scroll;
+    assert!(
+        (first - 0.9 * view).abs() <= 1.0,
+        "one page of 90 % at once: {first} of {view}"
+    );
+    a.timers(t0 + 150 * MS);
+    assert_eq!(
+        a.ui.panes.outline_scroll, first,
+        "nothing more before 200 ms"
+    );
+    a.timers(t0 + 260 * MS);
+    let second = a.ui.panes.outline_scroll;
+    assert!(second > first, "a second page after 200 ms");
+    let mut t = t0 + 260 * MS;
+    for _ in 0..400 {
+        t += 50 * MS;
+        a.timers(t);
+    }
+    let end = a.ui.panes.outline_scroll;
+    assert!(end >= second, "it never went back");
+    let (_, bars) = a.bar_view(side).unwrap();
+    let thumb = bars.0.expect("a bar").1;
+    assert!(
+        thumb.bottom() > y,
+        "it stopped once the thumb reached the pointer: thumb {thumb:?}, pointer at {y}"
+    );
+    a.left_release();
+    assert!(a.ui.drag.is_none());
+}

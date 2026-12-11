@@ -385,6 +385,9 @@ struct App {
     /// What a toast's "Show in folder" would have shown, in a test.
     #[cfg(test)]
     revealed: Vec<PathBuf>,
+    /// Makes a test's reveal fail, as when the file is gone.
+    #[cfg(test)]
+    reveal_fails: bool,
     /// A shot part way through a motion: it moves whatever the setting and the system say.
     forced_motion: bool,
     /// The system's contrast theme as a test gives it; `None` reads the platform's answer. Only
@@ -534,6 +537,8 @@ impl App {
             toast_hover: None,
             #[cfg(test)]
             revealed: Vec::new(),
+            #[cfg(test)]
+            reveal_fails: false,
             forced_motion: false,
             contrast: None,
             #[cfg(test)]
