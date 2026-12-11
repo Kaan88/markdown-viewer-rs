@@ -70,12 +70,35 @@ pub fn not_added(file: &Path, why: &PutError) -> String {
 }
 
 /// Why the reader's choice of sort could not be kept in `library.ini` (the folder may not be
-/// writable). The choice shows in this window all the same.
+/// writable), or why the file there was left as it is: one that is not the library apps' own
+/// — someone else's file, or not UTF-8 text — is not replaced (the toolkit's F17), so the
+/// sort cannot be kept in it. The choice shows in this window all the same.
 pub fn sort_not_kept(dir: &Path, why: &std::io::Error) -> String {
+    if why.kind() == std::io::ErrorKind::InvalidData {
+        return format!(
+            "The sort could not be kept: {} was not written by mdview or mdedit, so it was \
+             left as it is.",
+            order::FILE
+        );
+    }
     format!(
         "The sort could not be kept in {}: {why}",
         dir.join(order::FILE).display()
     )
+}
+
+/// Why an open was not written to the library's log of opens (`opened.ini`): the file there
+/// is not the library apps' own, or the log could not be written. The open itself happened;
+/// only the "Last opened" sort will not show it.
+pub fn open_not_logged(why: &std::io::Error) -> String {
+    if why.kind() == std::io::ErrorKind::InvalidData {
+        return format!(
+            "The open was not logged: {} was not written by mdview or mdedit, so it was \
+             left as it is.",
+            mdshared_app::library::times::OPENED_FILE
+        );
+    }
+    format!("The open could not be logged: {why}")
 }
 
 /// A library file's name, for the words that say why a move wrote nothing.
@@ -400,6 +423,8 @@ impl Notes {
                 if cancel.cancelled() {
                     return None;
                 }
+                #[cfg(test)]
+                crate::notes::test_gates::hold_work(&library.dir);
                 let times = Times::read(&library);
                 (!cancel.cancelled()).then_some((library.dir.clone(), times))
             },
@@ -423,9 +448,19 @@ impl Notes {
         let Some(job) = self.times_job.as_ref() else {
             return false;
         };
-        let read = job.take();
-        if read.is_none() && job.running() {
-            return false;
+        let mut read = job.take();
+        if read.is_none() {
+            // The read was still running. One poll that cannot miss a result that lands
+            // between the looks (the toolkit's F14): `Job::finished` takes the result and,
+            // seeing the read stopped, looks once more before it gives up — where
+            // `take()` then `running()` dropped a result that arrived just then, with no
+            // wake left to come back for it.
+            #[cfg(test)]
+            crate::notes::test_gates::poll::run();
+            match job.finished() {
+                None => return false,
+                Some(later) => read = later,
+            }
         }
         self.times_job = None;
         let Some(Some((dir, times))) = read else {
@@ -641,14 +676,6 @@ impl Notes {
         };
         let to_file = PathBuf::from(&group_row.key);
         let dir = library.dir.clone();
-        // The note as the library lists it: its title, and its path as a link is written.
-        let Some((title, listed)) = library
-            .entries()
-            .find(|(_, e)| tree::same_note(&e.path, path))
-            .map(|(_, e)| (e.title.clone(), e.path.clone()))
-        else {
-            return Ok(());
-        };
         if mdshared_app::paths::same_path(&to_file, file) {
             let (text, bom) = library_text(file)?;
             // The line is checked where it stands, in the text just read.
@@ -676,18 +703,19 @@ impl Notes {
             self.load();
             Ok(())
         } else {
+            // The note as its own file has it on that line, so the move keeps the link as
+            // it was written (the toolkit's F5): brackets, `%20`, a relative path out of
+            // the folder, a backslash — none is rebuilt from the title and the path.
+            let (from_text, _) = library_text(file)?;
+            let Some(written) = library::written_note(&from_text, *line) else {
+                return Err(changed_under_you(file));
+            };
             // The new place first, then the old line goes, so that whatever
             // goes wrong the note is listed somewhere.
-            let link = tree::link_path(&dir, &listed);
             let (to_text, to_bom) = library_text(&to_file)?;
             let added = match drop.before {
-                Some(before) => order::add_note_before(&to_text, before, &title, &link),
-                None => Some(library::add_note_in_group(
-                    &to_text,
-                    &drop.section,
-                    &title,
-                    &link,
-                )),
+                Some(before) => order::add_written_before(&to_text, before, &written),
+                None => library::add_written_in_group(&to_text, &drop.section, &written),
             };
             let Some(added) = added else {
                 return Err(read_back(&to_file));
@@ -1087,6 +1115,60 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
     }
 }
 
+/// The two gates the test of the poll's race ([`Notes::take_times`]) holds the times read
+/// with: one in the read's work, armed for one library folder, and one between the poll's
+/// looks, set on the thread that polls. Every other test passes both untouched, and no
+/// gate exists outside a test build.
+#[cfg(test)]
+pub(crate) mod test_gates {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::Mutex;
+
+    /// The read's work waits here while a test arms it for its library folder.
+    static WORK: Mutex<Option<(PathBuf, Receiver<()>)>> = Mutex::new(None);
+
+    /// Arms the work gate for `dir`; the returned sender opens it (sending or dropping).
+    pub(crate) fn arm_work(dir: &Path) -> Sender<()> {
+        let (tx, rx) = channel();
+        *WORK.lock().unwrap() = Some((dir.to_path_buf(), rx));
+        tx
+    }
+
+    /// The work's side: wait at the gate armed for this read's folder (taken, so it is
+    /// one-shot), at most two seconds, so a broken test fails instead of holding the read
+    /// for ever.
+    pub(crate) fn hold_work(dir: &Path) {
+        let mut guard = WORK.lock().unwrap();
+        if guard.as_ref().is_some_and(|(armed, _)| *armed == dir) {
+            let (_, rx) = guard.take().expect("just looked at it");
+            drop(guard);
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
+
+    /// The poll's gate between its looks, as the toolkit's own F14 hook is: set on the
+    /// thread that polls, run once.
+    pub(crate) mod poll {
+        use std::cell::RefCell;
+        thread_local! {
+            static BETWEEN: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        }
+
+        /// Arms the gate: the next poll on this thread runs `f` (once) between its looks.
+        pub(crate) fn set(f: impl FnOnce() + 'static) {
+            BETWEEN.with(|b| *b.borrow_mut() = Some(Box::new(f)));
+        }
+
+        pub(crate) fn run() {
+            if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
+                f();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1436,5 +1518,113 @@ mod tests {
             labels(&n),
             ["Zeta", "Beta note", "Alpha note", "Kappa", "Mu note"]
         );
+    }
+
+    /// A `library.ini` that is not the library apps' own is left as it is: the sort is
+    /// refused with mdview's words (the toolkit's refusal is an `io::Error` whose kind is
+    /// `InvalidData`; F17), and the file's bytes are what they were. The read of a foreign
+    /// file is as none, so the face keeps the manual sort. With the words undone (the
+    /// refusal shown through the toolkit's text) the message is not mdview's.
+    #[test]
+    fn a_foreign_library_ini_is_left_as_it_is_and_the_refusal_is_said() {
+        let s = scratch("sort-foreign");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        two_groups(&lib);
+        let foreign = "[not the library's]\nkeeper=1\n";
+        std::fs::write(lib.join("library.ini"), foreign).unwrap();
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        assert_eq!(n.sort(), Sort::Manual, "a foreign file reads as none");
+        let why = n.choose_sort(Sort::Name).unwrap_err();
+        assert_eq!(
+            why,
+            "The sort could not be kept: library.ini was not written by mdview or mdedit, \
+             so it was left as it is."
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("library.ini")).unwrap(),
+            foreign,
+            "not replaced"
+        );
+    }
+
+    /// A result that lands between the poll's looks is not dropped (the toolkit's F14). The
+    /// test holds the read's work, walks the poll between its looks, ends the read there,
+    /// and holds the job's last wake before it clears the running flag: the wake has fired
+    /// (so no other is coming) and the flag is still up. The old `take()` then `running()`
+    /// gave up there and the times never landed; `Job::finished` looks once more and takes
+    /// them. With the fix undone — `take()` then `running()`, the poll's gate kept — the
+    /// poll answers false and the assertion fails.
+    #[test]
+    fn a_result_that_lands_between_the_polls_looks_is_not_dropped() {
+        use std::sync::mpsc::channel;
+        use std::sync::Mutex;
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+        let s = scratch("times-race");
+        let lib = s.join("library");
+        library_at(&lib);
+        let budget = lib.join("Personal/Budget.md");
+        let now = std::time::SystemTime::now();
+        // Budget written forty days ago, so the applied times are told from the empty ones.
+        std::fs::File::options()
+            .write(true)
+            .open(&budget)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(now - std::time::Duration::from_secs(40 * 24 * 3600)),
+            )
+            .unwrap();
+        // The job's last wake signals the test and then holds: it fires after the result is
+        // in place and before the running flag goes down.
+        let (wake_at, wake_at_rx) = channel::<()>();
+        let (open_wake, wake_holds) = channel::<()>();
+        let wake = {
+            let at = Mutex::new(wake_at);
+            let holds = Mutex::new(wake_holds);
+            move || {
+                let _ = at.lock().unwrap().send(());
+                let _ = holds.lock().unwrap().recv();
+            }
+        };
+        let mut n = Notes::new(Some(lib.clone()));
+        n.set_times_wake(wake);
+        // The read's work parks until the poll says where it is.
+        let open_work = crate::notes::test_gates::arm_work(&lib);
+        n.show(true);
+        // The first poll: the read still runs, the job stays for the next wake.
+        assert!(!n.take_times(), "the read is still running");
+        // The second poll, with the read ending inside it: at the poll's gate the test
+        // opens the work, waits for the held wake — the result is in place, the running
+        // flag is still up, and no wake can follow this one — then lets the poll go on
+        // with the wake still held.
+        let (poll_at, poll_here) = channel::<()>();
+        let (go_at, go_here) = channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                poll_here
+                    .recv_timeout(WAIT)
+                    .expect("the poll reached its gate");
+                drop(open_work);
+                wake_at_rx.recv_timeout(WAIT).expect("the wake fired");
+                drop(go_at);
+            });
+            crate::notes::test_gates::poll::set(move || {
+                let _ = poll_at.send(());
+                let _ = go_here.recv();
+            });
+            assert!(
+                n.take_times(),
+                "a result that landed between the looks is taken"
+            );
+        });
+        assert_eq!(
+            n.age(&budget, now),
+            Some("1 mo".to_string()),
+            "the times that landed are the ones applied"
+        );
+        // The wake may return: the read's thread has nothing left to wait for.
+        drop(open_wake);
     }
 }
