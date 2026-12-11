@@ -16,6 +16,23 @@ that last changed this file is the state it describes; check `git log --oneline 
 Phase 1 of mdedit's `docs/work-plan-2026-12.md`, mdview's half: the pin moves on, then the pieces
 `docs/toolkit-suggestions-2026-12.md` lists for 2026-12-11 are taken, one commit each.
 
+**Budgets** (`docs/measurements/2026-12-11-toolkit-pieces-against-main.md`, the release builds
+of `main` and of this branch, 9 interleaved runs, the PC somewhat busy): first frame 87 and
+81 ms, private memory 26.0 and 26.05 MiB, no CPU at idle, scroll frame median 0.93 and 0.89 ms
+(p90 1.72 and 1.61): level, inside every budget. `mdview.exe` +135.5 KiB (+1.3 %).
+
+**Shots** at the head against `main`: 222 PNGs (`shots-check.sh`: 170 wanted, 0 bad); 187
+byte-identical; the 25 menu shots move (frosted, below); 10 are new (`menu-frosted-*`,
+`toast-done-*`, `toast-warn-*`, `toast-export-*`, `toast-library-*`). Between runs the shots of
+the toolkit's own edit menus (`palette-field-menu-*`, `present-overview-menu-*`) moved once and
+back: their Paste row follows what the system clipboard holds, which another program changed
+during one run.
+
+Not verified: by hand in a real window (frosted menus over a moving page, a held scrollbar, a
+toast's link); Linux and macOS (CI only); a real update through the guarded session; the macOS
+feature built on a Mac; the installer's `[UninstallDelete]`. After merging: the toolkit's
+`docs/CATALOGUE.md` names mdview at an older pin; a pull request there moves it to `ce0a195`.
+
 ### The pin
 
 The pin moves from `2ce2ec5` to `ce0a195568db937bee836fa49721000bef936e16`, the toolkit's `main`
