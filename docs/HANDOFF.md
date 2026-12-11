@@ -68,7 +68,7 @@ so a large file, a slow disk or a save in progress held the window still. The co
   its tab. The closed-tab test has no undo of its own: the load lives in the tab and goes with it.
 - **Shots**: the 222 PNGs of `main` are byte-identical; new `loading-light` and `loading-dark`
   (looked at): the tab "showcase.md" and the command bar as usual, the page empty in the page
-  colour, no outline.
+  colour.
 - **Budgets** (`docs/measurements/2026-12-11-background-load-against-main.md`, 9 interleaved
   runs, the PC busy): first frame 80 and 77 ms, private memory 26.0 and 26.1 MiB, no CPU at
   idle, scroll median 0.81 and 0.89 ms: level. `mdview.exe` +25.5 KiB. A keystroke is not on

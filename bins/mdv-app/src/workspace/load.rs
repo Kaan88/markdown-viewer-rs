@@ -50,7 +50,8 @@ pub(super) enum Kind {
 /// A file read and parsed, or why not.
 pub(super) enum Read {
     Done {
-        document: Document,
+        /// Boxed: the other answers are small.
+        document: Box<Document>,
         /// The file's bytes, for the source a presentation keeps (`Workspace::install`).
         bytes: Vec<u8>,
         stamp: FileStamp,
@@ -79,7 +80,7 @@ pub(super) fn read(
     match loaded {
         Ok(_) if dropped() => Read::Dropped,
         Ok(loaded) => Read::Done {
-            document: notes.parse(folder_open, path, &loaded.bytes),
+            document: Box::new(notes.parse(folder_open, path, &loaded.bytes)),
             bytes: loaded.bytes,
             stamp: loaded.stamp,
         },
@@ -390,7 +391,7 @@ impl Workspace {
                     document, stamp, ..
                 },
             ) => {
-                self.first_document(index, document, stamp);
+                self.first_document(index, *document, stamp);
                 true
             }
             (
@@ -401,7 +402,7 @@ impl Workspace {
                     stamp,
                 },
             ) => {
-                self.install_document(index, document, &bytes, stamp, manual, false);
+                self.install_document(index, *document, &bytes, stamp, manual, false);
                 true
             }
             (Kind::Load, Read::Failed { error, now }) => {
