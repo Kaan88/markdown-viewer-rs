@@ -82,7 +82,9 @@ items; mdedit builds the same beside it. Three commits over `origin/main` (`d31a
   picture in a presentation, the strip's refusal against a genuinely foreign
   `library.ini` — the tests drive all three headlessly); Linux and macOS (CI only);
   `create_new`'s `Unsupported` against a real drive that has neither mechanism (no such
-  drive here; the path is the ordinary io-error display).
+  drive here; the path is the ordinary io-error display). After merging: the toolkit's
+  `docs/CATALOGUE.md` names mdview at an older pin; a pull request there moves it to
+  `3e8f27b0` (CLAUDE.md, "Move the pin on purpose", step 5).
 
 ---
 
