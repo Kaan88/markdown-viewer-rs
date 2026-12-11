@@ -22,6 +22,7 @@ use mdshared_app::library::times::Times;
 use mdshared_app::library::tree::{self, Kind, Row};
 use mdshared_app::library::{self, Library};
 use mdshared_ui::anim::Animator;
+use mdshared_ui::dnd;
 use mdshared_ui::pane::{
     HEAD, HEAD_ACTION, ROW, ROW_H, Switch, draw_head, draw_head_switches, draw_row_fill,
 };
@@ -70,6 +71,87 @@ pub fn sort_not_kept(dir: &Path, why: &std::io::Error) -> String {
     format!(
         "The sort could not be kept in {}: {why}",
         dir.join(order::FILE).display()
+    )
+}
+
+/// A library file's name, for the words that say why a move wrote nothing.
+fn name_of(file: &Path) -> String {
+    file.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.display().to_string())
+}
+
+/// A library file's text as its writers take it: decoded, and whether it began with a UTF-8
+/// byte order mark (kept for the write). A file that is not UTF-8 text (another code page, or
+/// UTF-16) is refused, as adding a note refuses it: written back it would change every letter
+/// outside ASCII.
+fn library_text(file: &Path) -> Result<(String, bool), String> {
+    let bytes = std::fs::read(file).map_err(|e| write_failed(file, &e))?;
+    let utf16 = mdshared_app::files::utf16_marked(&bytes);
+    let (text, invalid) = mdshared_app::files::decode(&bytes);
+    if utf16 || invalid {
+        return Err(not_text(file));
+    }
+    Ok((text.into_owned(), bytes.starts_with(&[0xEF, 0xBB, 0xBF])))
+}
+
+/// Writes a library file's new text, with the byte order mark it had, through
+/// `files::replace`: a temporary name of its own beside the file, the file's permissions kept,
+/// and nothing left behind when it fails.
+fn write_library_text(file: &Path, text: &str, bom: bool) -> Result<(), String> {
+    let mut bytes = Vec::with_capacity(text.len() + 3);
+    if bom {
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    mdshared_app::files::replace(file, &bytes).map_err(|e| write_failed(file, &e))
+}
+
+/// Whether `line` of a library file's text is the note naming `path`.
+fn note_at(text: &str, dir: &Path, line: usize, path: &Path) -> bool {
+    library::parse(text, dir)
+        .entries
+        .iter()
+        .any(|e| e.line == line && mdshared_app::paths::same_path(&e.path, path))
+}
+
+fn not_text(file: &Path) -> String {
+    format!(
+        "{} is not UTF-8 text, so nothing was written. Save it as UTF-8 in mdedit first.",
+        name_of(file)
+    )
+}
+
+fn write_failed(file: &Path, why: &std::io::Error) -> String {
+    format!(
+        "The library file {} could not be written: {why}",
+        name_of(file)
+    )
+}
+
+fn changed_under_you(file: &Path) -> String {
+    format!(
+        "{} changed on disk just then (mdedit may have saved it), so nothing was moved. \
+         Read the library again (Refresh) and drag it once more.",
+        name_of(file)
+    )
+}
+
+fn read_back(file: &Path) -> String {
+    format!(
+        "{} would not read back as its notes, so nothing was written.",
+        name_of(file)
+    )
+}
+
+/// The new place was written and the old line had changed: the note is listed in both groups,
+/// which the reader can mend now that the pane shows it.
+fn listed_twice(to: &Path, from: &Path) -> String {
+    format!(
+        "The note is in {} and in {} now: its line there had changed just then. \
+         Read the library again (Refresh) and put it right.",
+        name_of(to),
+        name_of(from)
     )
 }
 /// A pane narrower than this leaves the notes' folders out: the titles need the room.
@@ -133,6 +215,33 @@ pub struct Pending {
     pub note: PathBuf,
     pub title: String,
     pub group: String,
+}
+
+/// What a press holds in the Manual sort: a note (the row it was taken on, its file as the
+/// library lists it, its line in its group's file, that file) or a group header (the row and
+/// the group's file). The toolkit's `dnd::Drag` carries it; [`Notes::apply_drop`] writes the
+/// drop where it lands.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum Held {
+    Note {
+        row: usize,
+        path: PathBuf,
+        line: usize,
+        file: PathBuf,
+    },
+    Group {
+        row: usize,
+        file: PathBuf,
+    },
+}
+
+impl Held {
+    /// The row the press was taken on.
+    pub fn row(&self) -> usize {
+        match self {
+            Held::Note { row, .. } | Held::Group { row, .. } => *row,
+        }
+    }
 }
 
 pub struct Notes {
@@ -331,6 +440,185 @@ impl Notes {
     pub fn opened(&mut self, path: &Path, when: std::time::SystemTime) {
         self.times.opened(path, when);
         self.stamp += 1;
+    }
+
+    /// Whether a press on row `i` can become a drag: a note or a group header, in the Manual
+    /// sort only. A section is the owner's structure and stands as written; in every other
+    /// sort nothing is dragged.
+    pub fn can_drag(&self, i: usize) -> bool {
+        self.order.sort == Sort::Manual
+            && matches!(
+                self.rows.get(i).map(|r| &r.kind),
+                Some(Kind::Note { .. } | Kind::Group)
+            )
+    }
+
+    /// What a press on row `i` holds, when it can be dragged.
+    pub fn held(&self, i: usize) -> Option<Held> {
+        let row = self.rows.get(i)?;
+        match &row.kind {
+            Kind::Note { path, line, .. } => {
+                let file = self.group_file_of(i)?;
+                Some(Held::Note {
+                    row: i,
+                    path: path.clone(),
+                    line: *line,
+                    file,
+                })
+            }
+            Kind::Group => {
+                // The group row is remembered by its file (`tree::key_of` keeps the path).
+                Some(Held::Group {
+                    row: i,
+                    file: PathBuf::from(&row.key),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The file of the nearest group row at or above row `i`: the group a note belongs to.
+    fn group_file_of(&self, i: usize) -> Option<PathBuf> {
+        self.rows[..=i]
+            .iter()
+            .rev()
+            .find(|r| r.kind == Kind::Group)
+            .map(|r| PathBuf::from(&r.key))
+    }
+
+    /// Applies the drop of `held` at `at` (the place the pointer left it at, a row boundary):
+    /// the toolkit's writers rewrite the group files (nothing else in them moves a byte, and
+    /// the notes themselves are never written), the group's place goes into `library.ini`, and
+    /// the library is read again so the rows are the new order. `Err` says why in the viewer's
+    /// words; a drop where the row already stands writes nothing and is `Ok`.
+    pub fn apply_drop(&mut self, held: &Held, at: usize) -> Result<(), String> {
+        let Some(library) = self.library.clone() else {
+            return Ok(());
+        };
+        match held {
+            Held::Group { file, .. } => self.move_group(&library, file, at),
+            Held::Note { .. } => self.move_note(&library, held, at),
+        }
+    }
+
+    /// The held group into the place between the rows: above the next group at or after `at`
+    /// (`tree::group_drop`; the end when there is none), through `Order::move_group` and
+    /// `Order::write`.
+    fn move_group(&mut self, library: &Library, file: &Path, at: usize) -> Result<(), String> {
+        let before = tree::group_drop(&self.rows, at)
+            .and_then(|i| self.rows.get(i))
+            .map(|r| PathBuf::from(&r.key));
+        let mut order = self.order.clone();
+        if !order.move_group(library, file, before.as_deref()) {
+            return Ok(());
+        }
+        let Some(dir) = self.dir.clone() else {
+            return Ok(());
+        };
+        order.write(&dir).map_err(|e| sort_not_kept(&dir, &e))?;
+        self.load();
+        Ok(())
+    }
+
+    /// The held note into the place between the rows (`tree::note_drop` gives the group, the
+    /// section and the note it goes above). In its own file that is one write; into another,
+    /// the new place first and the old line second, so that whatever goes wrong the note is
+    /// listed somewhere.
+    fn move_note(&mut self, library: &Library, held: &Held, at: usize) -> Result<(), String> {
+        let Held::Note {
+            path, line, file, ..
+        } = held
+        else {
+            return Ok(());
+        };
+        // Above the first group there is nowhere to drop.
+        let Some(drop) = tree::note_drop(&self.rows, at) else {
+            return Ok(());
+        };
+        // The group it goes into: the group row the drop names, remembered by its file.
+        let Some(group_row) = self.rows.get(drop.group) else {
+            return Ok(());
+        };
+        let to_file = PathBuf::from(&group_row.key);
+        let dir = library.dir.clone();
+        // The note as the library lists it: its title, and its path as a link is written.
+        let Some((title, listed)) = library
+            .entries()
+            .find(|(_, e)| tree::same_note(&e.path, path))
+            .map(|(_, e)| (e.title.clone(), e.path.clone()))
+        else {
+            return Ok(());
+        };
+        if mdshared_app::paths::same_path(&to_file, file) {
+            let (text, bom) = library_text(file)?;
+            // The line is checked where it stands, in the text just read.
+            if !note_at(&text, &dir, *line, path) {
+                return Err(changed_under_you(file));
+            }
+            let new = match drop.before {
+                Some(before) => order::move_note_before(&text, *line, before),
+                // The group's own notes end before the first section heading.
+                None if drop.section.is_empty() => library::move_note_in_group(&text, *line),
+                None => library::move_note(&text, *line, &drop.section),
+            };
+            let Some(new) = new else {
+                // Already where it was dropped (before itself, or at a section's end).
+                return Ok(());
+            };
+            let was = library::parse(&text, &dir);
+            let now = library::parse(&new, &dir);
+            if now.entries.len() != was.entries.len()
+                || !now.entries.iter().any(|e| tree::same_note(&e.path, path))
+            {
+                return Err(read_back(file));
+            }
+            write_library_text(file, &new, bom)?;
+            self.load();
+            Ok(())
+        } else {
+            // The new place first, then the old line goes, so that whatever
+            // goes wrong the note is listed somewhere.
+            let link = tree::link_path(&dir, &listed);
+            let (to_text, to_bom) = library_text(&to_file)?;
+            let added = match drop.before {
+                Some(before) => order::add_note_before(&to_text, before, &title, &link),
+                None => Some(library::add_note_in_group(
+                    &to_text,
+                    &drop.section,
+                    &title,
+                    &link,
+                )),
+            };
+            let Some(added) = added else {
+                return Err(read_back(&to_file));
+            };
+            let was = library::parse(&to_text, &dir);
+            let now = library::parse(&added, &dir);
+            if now.entries.len() != was.entries.len() + 1
+                || !now.entries.iter().any(|e| tree::same_note(&e.path, path))
+            {
+                return Err(read_back(&to_file));
+            }
+            write_library_text(&to_file, &added, to_bom)?;
+            // The old file, checked again where it stands now.
+            let (from_text, from_bom) = library_text(file)?;
+            if !note_at(&from_text, &dir, *line, path) {
+                self.load();
+                return Err(listed_twice(&to_file, file));
+            }
+            let Some(removed) = library::remove_note(&from_text, *line) else {
+                self.load();
+                return Err(listed_twice(&to_file, file));
+            };
+            let was = library::parse(&from_text, &dir);
+            let now = library::parse(&removed, &dir);
+            if now.entries.len() + 1 != was.entries.len() {
+                return Err(read_back(file));
+            }
+            write_library_text(file, &removed, from_bom)?;
+            self.load();
+            Ok(())
+        }
     }
 
     /// The reader picked `sort` for this library: it is set and written to `library.ini` in the
@@ -621,6 +909,55 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
             max = (max - w - FOLDER_GAP).max(0.0);
         }
         c.p.text(face, 12.5, x, cy, &row.label, color, max);
+    }
+    // The manual drag: the line where the drop would land, and the held row following the
+    // pointer — faded over a place, fainter away from every one (the toolkit's model keeps
+    // both). Both stay inside the pane, where the drop can land.
+    let (image, place) = (ui.notes_drag.image(), ui.notes_drag.target().copied());
+    if let (Some(image), Some(place)) = (image, place) {
+        let at = place.index().min(ui.notes.rows.len());
+        let y = area.y + at as f32 * ROW - scroll;
+        c.p.fill(
+            Rect::new(
+                r.x + 6.0,
+                y - dnd::place::LINE / 2.0,
+                r.w - 12.0,
+                dnd::place::LINE,
+            ),
+            pal.accent,
+        );
+        let row = ui
+            .notes_drag
+            .source()
+            .and_then(|held| ui.notes.rows.get(held.row()));
+        if let Some(row) = row {
+            let under = dnd::begin_image(c.p, &image);
+            draw_row_fill(c.p, &pal, image.rect, false, false, false);
+            let cy = image.rect.cy();
+            let ix = image.rect.x + 8.0 + (row.depth as f32 + 1.0) * 14.0;
+            let right = (image.rect.right() - ix - 35.0).max(0.0);
+            match &row.kind {
+                Kind::Group => {
+                    c.p.icon(glyph::BOOKMARK, 13.0, ix + 9.0, cy, pal.folder);
+                    c.p.text(
+                        Face::Semibold,
+                        12.5,
+                        ix + 23.0,
+                        cy,
+                        &row.label,
+                        pal.text,
+                        right,
+                    );
+                }
+                Kind::Note { missing, .. } => {
+                    let icon = if *missing { glyph::WARN } else { glyph::DOC };
+                    c.p.icon(icon, 13.0, ix + 9.0, cy, pal.muted);
+                    c.p.text(Face::Ui, 12.5, ix + 23.0, cy, &row.label, quiet, right);
+                }
+                _ => {}
+            }
+            dnd::end_image(c.p, &under, &image);
+        }
     }
     c.p.restore(old);
     let thumb_hit = Hit::ScrollBar(Scroller::Pane(Side::Files));

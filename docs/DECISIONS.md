@@ -89,3 +89,24 @@ is told by the tree it sits under, while the age is not told anywhere else.
 age, room allowing), or the pane growing a group name per row.
 **From.** The brief of 2026-12-11, item 3: "if the pane shows no group name per row, put the
 age at the row's right end, greyed; say which".
+
+## D-005 — 2026-12-11 — The drag stays in the pane, and the writes go through the toolkit
+
+**Decision.** The Manual sort's drag is the toolkit's `dnd::Drag`: armed by a press on a note or
+group row (the Manual sort only), started past the system's threshold, with the drop line and
+the held row's ghost drawn inside the pane's rows (clipped there, so a frame's damage never
+leaves the pane), ended by a release, Escape or a lost press in the window's one
+`press::let_go_all` list. Into another group the new place is written first and the old line
+second, so that whatever goes wrong the note is listed somewhere; a half move is said plainly
+in the status strip. The group files are read decoded (a byte order mark kept, a file that is
+not UTF-8 text refused) and written through `files::replace`, with the new text checked to read
+back as the old notes plus the move — the same care as adding a note, and only the toolkit's
+writers change the notes' lines. A drop where the row already stands writes nothing and says
+nothing. Left out: dragging by keyboard, auto-scroll at the pane's edges while the pointer
+holds there, and a drop *onto* a group from another sort.
+**Why.** The toolkit's rules for a held press (CLAUDE.md), and the owner's rule that library
+files are written only through the toolkit's functions.
+**Overturned by.** The pane growing taller than its window in practice (then the drag wants
+auto-scroll), or the owner wanting drags across sorts.
+**From.** The brief of 2026-12-11, item 5; the toolkit's `dnd` module note and
+`docs/features/library-sort-ages-manual.md` at `2fe67cb`.

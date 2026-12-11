@@ -90,6 +90,19 @@ impl App {
             self.modal_pointer(x, y);
             return;
         }
+        // A held row of the Notes face (the Manual sort): the drag follows the pointer.
+        if self.ui.notes_drag.is_pressed() {
+            let step = self.ui.notes_drag.move_to(x, y);
+            if step != mdshared_ui::dnd::Step::Nothing {
+                self.notes_drag_to(x, y);
+                if step == mdshared_ui::dnd::Step::Started {
+                    // The row is held, not pressed: the ghost takes the fill's place.
+                    self.ui.pressed = None;
+                }
+            }
+            self.redraw();
+            return;
+        }
         if let Some(drag) = self.ui.drag {
             self.drag_to(drag, x, y);
             self.redraw();
@@ -163,6 +176,29 @@ impl App {
         self.update_card(card);
         self.set_cursor(cursor);
         self.redraw();
+    }
+
+    /// Where the held row of the Notes face would land: a place between the pane's rows,
+    /// while the pointer is over them, by the toolkit's arithmetic on a list of rows of one
+    /// height (top half of a row before it, bottom half before the next).
+    fn notes_drag_to(&mut self, x: f32, y: f32) {
+        let Some(r) = self.areas.files else {
+            return;
+        };
+        let area = Rect::new(
+            r.x,
+            r.y + mdshared_ui::pane::HEAD,
+            r.w,
+            (r.h - mdshared_ui::pane::HEAD).max(0.0),
+        );
+        let rows = mdshared_ui::rows::Rows {
+            row_h: panes::ROW,
+            view: area.h,
+            count: self.ui.notes.rows.len(),
+            scroll: self.ui.panes.files_scroll,
+        };
+        let place = mdshared_ui::dnd::place::in_rows(&rows, area, x, y, false).map(|s| s.place);
+        let _ = self.ui.notes_drag.set_target(place);
     }
 
     /// The toast with a link under the point, and the part of it the point is on. Only a toast
@@ -597,6 +633,16 @@ impl App {
                 self.caret_reset();
             }
             Hit::DlgCard => {}
+            Hit::NotesRow(i) if self.ui.notes.can_drag(i) => {
+                // The Manual sort: the row is held where it was taken; the drag starts when
+                // the pointer passes the threshold, and a plain click still folds or opens.
+                if let Some(held) = self.ui.notes.held(i)
+                    && let Some(r) = self.hit_rect(hit)
+                {
+                    self.ui.notes_drag.press(x, y, held, r);
+                    self.ui.pressed = Some(hit);
+                }
+            }
             h if h.is_button() => self.ui.pressed = Some(h),
             _ => {}
         }
@@ -622,6 +668,19 @@ impl App {
         }
         if self.ui.modal() {
             self.modal_release();
+            return;
+        }
+        // A held row of the Notes face: a click folds or opens it, a drop moves it.
+        if self.ui.notes_drag.is_pressed() {
+            self.ui.pressed = None;
+            match self.ui.notes_drag.release() {
+                mdshared_ui::dnd::Release::Click(held) => self.notes_row(held.row()),
+                mdshared_ui::dnd::Release::Drop { source, target } => {
+                    self.notes_apply_drop(source, target);
+                }
+                _ => {}
+            }
+            self.redraw();
             return;
         }
         if let Some(drag) = self.ui.drag.take() {
@@ -682,14 +741,17 @@ impl App {
         }
         // Every toolkit model that can hold a press, in one list (`press::let_go_all`), so one
         // added later is not left out: the find box's pointer, the scrollbars (a held track
-        // stops paging, a dragged thumb stays where it was dragged to) and the palette (a press
-        // on it chooses nothing; a drag in its box ends with the selection kept).
+        // stops paging, a dragged thumb stays where it was dragged to), the palette (a press
+        // on it chooses nothing; a drag in its box ends with the selection kept) and the Notes
+        // face's held row (it is put back where it was taken, and nothing moves).
         let mut palette = self.ui.palette.as_mut().map(|p| &mut p.palette);
         let palette_open = palette.is_some();
+        let notes_drag = &mut self.ui.notes_drag;
         if mdshared_ui::press::let_go_all(&mut [
             &mut self.find_pointer,
             &mut self.bar_ptrs,
             &mut palette,
+            notes_drag,
         ]) && palette_open
         {
             self.modal_changed();

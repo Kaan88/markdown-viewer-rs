@@ -124,6 +124,20 @@ impl App {
         }
     }
 
+    /// The drop of the held note or group between the pane's rows: the group files are
+    /// rewritten through the toolkit's writers, `library.ini` gets the group's place, and a
+    /// refusal (a file that is not UTF-8 text, one that changed under the pane) is said in the
+    /// status strip.
+    pub(super) fn notes_apply_drop(
+        &mut self,
+        held: crate::notes::Held,
+        place: mdshared_ui::dnd::Place,
+    ) {
+        if let Err(why) = self.ui.notes.apply_drop(&held, place.index()) {
+            self.ws.set_status(&why);
+        }
+    }
+
     /// "Add this file to the notes library…" for the tab at `index`.
     pub(super) fn library_add(&mut self, index: usize) {
         let Some(tab) = self.ws.tab(index) else {
@@ -250,5 +264,30 @@ impl App {
             self.ui.mouse = (r.cx(), r.cy());
         }
         self.notes_sort_menu();
+    }
+
+    /// For a shot: the row of `title` held between the pane's rows (Manual sort), lifted one
+    /// row with the pointer in the row above's top half, and there it stays: the drop line and
+    /// the held row's ghost are what the shot shows.
+    pub(super) fn notes_drag_for_shot(&mut self, title: &str) {
+        let Some(i) = self
+            .ui
+            .notes
+            .rows
+            .iter()
+            .position(|r| r.label == title)
+            .filter(|&i| self.ui.notes.can_drag(i))
+        else {
+            eprintln!("mdview: no note {title} to hold in the Manual sort");
+            return;
+        };
+        let Some(from) = self.hit_rect(Hit::NotesRow(i)) else {
+            return;
+        };
+        // The press on the row, then the pointer one row up, in its top half: a place before
+        // the row above (the pitch is 30 px, its top half 15, the threshold 4).
+        self.ui.mouse = (from.cx(), from.cy());
+        self.left_press();
+        self.pointer_moved(from.cx(), from.cy() - 44.0);
     }
 }

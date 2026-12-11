@@ -899,6 +899,10 @@ pub struct Ui {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub drag: Option<Drag>,
+    /// The Notes face's manual drag: a note or a group held between the pane's rows (the
+    /// toolkit's model — armed by a press, started past its threshold, ended by a release,
+    /// Escape or a lost press). In every other sort nothing is armed.
+    pub notes_drag: mdshared_ui::dnd::Drag<crate::notes::Held, mdshared_ui::dnd::Place>,
     pub popup: Option<Popup>,
     pub dialog: Option<Dialog>,
     /// The tooltip waiting to show or showing, by the shared rules: the delay counted from the
@@ -953,6 +957,7 @@ impl Ui {
             hover: None,
             pressed: None,
             drag: None,
+            notes_drag: mdshared_ui::dnd::Drag::new(),
             popup: None,
             dialog: None,
             tips: mdshared_ui::tooltip::Tooltip::new().with_delay(crate::motion::TIP_DELAY),

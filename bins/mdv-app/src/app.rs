@@ -838,6 +838,17 @@ impl App {
                         ..
                     }) | Some(Drag::Bar(Scroller::Pane(Side::Files)))
                 );
+                // The held row of the Notes face and where it would land: the pane follows the
+                // pointer while a drag is on (the ghost and the drop line).
+                let notes_drag = ui.notes_drag.is_dragging().then(|| {
+                    sig((
+                        ui.notes_drag.source(),
+                        ui.notes_drag.target(),
+                        ui.notes_drag
+                            .pointer()
+                            .map(|p| (p.0.to_bits(), p.1.to_bits())),
+                    ))
+                });
                 sig((
                     common,
                     ui.tree.root(),
@@ -847,6 +858,7 @@ impl App {
                     active,
                     ui.panes.files_scroll.to_bits(),
                     drag,
+                    notes_drag,
                 ))
             }
             Region::Outline => {
@@ -2808,6 +2820,13 @@ fn shot(mut app: App, path: &Path) -> i32 {
             }
             p.poll_folder();
         }
+    }
+    // A note of the library held between the pane's rows (the Manual sort): the drop line
+    // where it would land and the held row's ghost, with the pointer where it was left.
+    if let Some(title) = app.args.notes_drag.clone() {
+        app.compose();
+        app.notes_drag_for_shot(&title);
+        app.compose();
     }
     // `--field-menu`: the edit menu of the box that has the keys (the palette's, or the list of
     // slides'), opened by Shift+F10 as a person would, on the box as last drawn.

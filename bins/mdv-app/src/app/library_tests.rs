@@ -522,6 +522,202 @@ fn an_open_of_a_file_the_library_does_not_list_writes_nothing() {
     let _ = root;
 }
 
+/// A library of one group with two notes, the second named so the drags below can move it, and
+/// another group to drag into.
+fn drag_library(name: &str) -> (PathBuf, PathBuf) {
+    let root = scratch(name);
+    let lib = root.join("library");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("aaa.md"),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+    )
+    .unwrap();
+    std::fs::write(lib.join("zzz.md"), "# Kappa\n\n- [Mu note](<m/Mu.md>)\n").unwrap();
+    std::fs::create_dir_all(lib.join("a")).unwrap();
+    std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+    std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+    std::fs::create_dir_all(lib.join("m")).unwrap();
+    std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+    (root, lib)
+}
+
+/// A drag of the row named `from` by `dy` px (the pointer's move while the button is down),
+/// through the real handlers: press, move, release.
+fn drag(a: &mut App, from: &str, dy: f32) {
+    let i =
+        a.ui.notes
+            .rows
+            .iter()
+            .position(|r| r.label == from)
+            .unwrap_or_else(|| panic!("no row {from}"));
+    let r = a
+        .hit_rect(Hit::NotesRow(i))
+        .unwrap_or_else(|| panic!("row {from} is not on screen"));
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    assert!(a.ui.notes_drag.is_pressed(), "{from} is not held");
+    a.pointer_moved(r.cx(), r.cy() + dy);
+    a.left_release();
+    a.ui.last_press = None;
+    a.compose();
+}
+
+/// In the Manual sort a note drags into the place between two rows of its own file: the line
+/// moves (`move_note_before`, or to a section's end), and the pane is the new order.
+#[test]
+fn a_note_drags_to_another_place_in_its_group() {
+    let (_, lib) = drag_library("drag-note");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // Beta down one row: the pointer lands in Alpha's bottom half, the place before the row
+    // after it — the end of the group's own notes, after Alpha.
+    drag(&mut a, "Beta note", 44.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("aaa.md")).unwrap(),
+        "# Zeta\n\n- [Alpha note](<a/Alpha.md>)\n- [Beta note](<a/Beta.md>)\n"
+    );
+    let notes: Vec<&str> =
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|r| r.kind != Kind::Group)
+            .map(|r| r.label.as_str())
+            .collect();
+    assert_eq!(notes, ["Alpha note", "Beta note", "Mu note"]);
+}
+
+/// A note dragged into another group: the new place is written first and the old line goes
+/// second, so that whatever goes wrong the note is listed somewhere. Only the note's line
+/// moves; the rest of both files is what it was.
+#[test]
+fn a_note_drags_into_another_group() {
+    let (_, lib) = drag_library("drag-across");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // Alpha down one and a half rows: into Kappa's group, in Mu's top half, above it.
+    drag(&mut a, "Alpha note", 50.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("aaa.md")).unwrap(),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(lib.join("zzz.md")).unwrap(),
+        "# Kappa\n\n- [Alpha note](a/Alpha.md)\n- [Mu note](<m/Mu.md>)\n",
+        "the new place first, above Mu, the link relative to the library"
+    );
+}
+
+/// A group header drags below another group: `Order::move_group` puts it there, `library.ini`
+/// keeps the order, and the pane's groups follow it.
+#[test]
+fn a_group_drags_below_another_group() {
+    let (_, lib) = drag_library("drag-group");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // Zeta (the first group) down past Kappa's row: the end of the groups, below it.
+    drag(&mut a, "Zeta", 134.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("library.ini")).unwrap(),
+        "[library]\nsort=manual\ngroup=zzz.md\ngroup=aaa.md\n",
+        "the groups' order in the library's own file"
+    );
+    let groups: Vec<&str> =
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|r| r.kind == Kind::Group)
+            .map(|r| r.label.as_str())
+            .collect();
+    assert_eq!(groups, ["Kappa", "Zeta"]);
+}
+
+/// Escape puts the held row back: nothing is written, and the rows are what they were.
+#[test]
+fn escape_cancels_a_drag_and_nothing_moves() {
+    let (_, lib) = drag_library("drag-escape");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let before = std::fs::read_to_string(lib.join("aaa.md")).unwrap();
+    let i = row_of(&a, "Beta note");
+    let r = a.hit_rect(Hit::NotesRow(i)).unwrap();
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.pointer_moved(r.cx(), r.cy() + 44.0);
+    assert!(a.ui.notes_drag.is_dragging());
+    a.key_named(KeyName::Escape, None);
+    a.compose();
+    assert!(!a.ui.notes_drag.is_pressed(), "the drag is cancelled");
+    assert_eq!(
+        std::fs::read_to_string(lib.join("aaa.md")).unwrap(),
+        before,
+        "nothing was written"
+    );
+    // The pane still answers: the same click opens the note, as ever.
+    let tabs = a.ws.tab_count();
+    click(&mut a, Hit::NotesRow(i));
+    assert_eq!(a.ws.tab_count(), tabs + 1);
+}
+
+/// The window losing the focus (Alt+Tab mid-drag) cancels the held row: no release is faked,
+/// and nothing is written.
+#[test]
+fn a_lost_press_cancels_the_drag_and_nothing_moves() {
+    let (_, lib) = drag_library("drag-lost");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let before = std::fs::read_to_string(lib.join("aaa.md")).unwrap();
+    let i = row_of(&a, "Beta note");
+    let r = a.hit_rect(Hit::NotesRow(i)).unwrap();
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.pointer_moved(r.cx(), r.cy() + 44.0);
+    assert!(a.ui.notes_drag.is_dragging());
+    a.end_held();
+    a.compose();
+    assert!(!a.ui.notes_drag.is_pressed());
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), before);
+}
+
+/// In every other sort nothing drags: a press and a move on a note leave it where it is, and
+/// the release is the click it always was (the note opens). A section never holds.
+#[test]
+fn no_drag_outside_the_manual_sort() {
+    let (_, lib) = drag_library("drag-other");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    a.ui.notes
+        .choose_sort(mdshared_app::library::order::Sort::Name)
+        .unwrap();
+    a.compose();
+    let before = std::fs::read_to_string(lib.join("aaa.md")).unwrap();
+    let tabs = a.ws.tab_count();
+    // A press and a move on a note: no drag arms, and the release away from the row is
+    // nothing (a button not released where it was pressed).
+    let i = row_of(&a, "Beta note");
+    let r = a.hit_rect(Hit::NotesRow(i)).unwrap();
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.pointer_moved(r.cx(), r.cy() + 44.0);
+    a.left_release();
+    a.ui.last_press = None;
+    a.compose();
+    assert!(!a.ui.notes_drag.is_pressed(), "no drag in another sort");
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), before);
+    assert_eq!(a.ws.tab_count(), tabs, "the move was no drop and no click");
+    // A plain press and release on the row is the click it always was: the note opens.
+    click(&mut a, Hit::NotesRow(i));
+    assert_eq!(a.ws.tab_count(), tabs + 1);
+    // A section row does not hold either: the click folds it.
+    let rows = a.ui.notes.rows.len();
+    let zeta = row_of(&a, "Zeta");
+    click(&mut a, Hit::NotesRow(zeta));
+    assert!(
+        a.ui.notes.rows.len() < rows,
+        "the section folded, as a click does"
+    );
+}
+
 #[test]
 fn a_note_the_library_lists_but_disk_does_not_is_listed_and_cannot_be_chosen() {
     use super::tests::type_text;

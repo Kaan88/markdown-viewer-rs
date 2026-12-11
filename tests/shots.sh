@@ -435,5 +435,8 @@ for theme in light dark; do
     MDEDIT_SETTINGS="$sorted_settings" shot "menu-notes-sort-$theme" --"$theme" --files --notes --menu notes-sort "$sorted/Personal/Budget.md"
     # The pane in the sort the library was left in: the age at a note row's right end, greyed.
     MDEDIT_SETTINGS="$sorted_settings" shot "notes-pane-sorted-changed-$theme" --"$theme" --files --notes "$sorted/Personal/Budget.md"
+    # A note held between the pane's rows in the Manual sort: the drop line where it would land,
+    # the held row's ghost over the rows, and the pane rows as they stand.
+    MDEDIT_SETTINGS="$full" shot "notes-drag-$theme" --"$theme" --files --notes --notes-drag Taxes "$full/Personal/Budget.md"
 done
 ls "$out" | wc -l

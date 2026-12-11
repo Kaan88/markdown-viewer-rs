@@ -84,6 +84,9 @@ pub struct Args {
     pub focus_mode: bool,
     /// `--notes`: the Files pane shows the notes library (when there is one), for a shot.
     pub notes_face: bool,
+    /// `--notes-drag <title>`: with `--notes`, a note of the library held between the pane's
+    /// rows, the drop line where it would land, for a shot. The drag is left on.
+    pub notes_drag: Option<String>,
     /// `--present N`: start presenting at slide N (1 is the first), for shots and checks.
     pub present: Option<usize>,
     /// `--present-overview`: with `--present`, the list of slides open (for shots).
@@ -279,6 +282,7 @@ impl Args {
                 "--no-outline" => out.outline_pane = Some(false),
                 "--focus-mode" => out.focus_mode = true,
                 "--notes" => out.notes_face = true,
+                "--notes-drag" => out.notes_drag = value(&a),
                 "--present" => {
                     out.present = value(&a).and_then(|v| v.parse().ok()).filter(|&n| n >= 1);
                 }

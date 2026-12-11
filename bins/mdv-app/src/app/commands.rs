@@ -882,8 +882,13 @@ impl App {
         true
     }
 
-    /// Escape peels one layer: a menu, a dialog, the find box, focus mode, the find, the selection.
+    /// Escape peels one layer: the held row of the Notes face, a menu, a dialog, the find box,
+    /// focus mode, the find, the selection.
     pub(super) fn escape(&mut self) {
+        // A held row is put back where it was taken: the drop is never made.
+        if self.ui.notes_drag.cancel().is_some() {
+            return;
+        }
         if self.ui.popup.take().is_some() {
             return;
         }
