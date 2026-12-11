@@ -5,8 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-mdview-core = { package = "mdshared-md-core", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ce0a195568db937bee836fa49721000bef936e16" }
-mdview-render = { package = "mdshared-md-render", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ce0a195568db937bee836fa49721000bef936e16" }
+mdview-core = { package = "mdshared-md-core", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2fe67cbd8fd5492382b2a7a852de3c214df223a5" }
+mdview-render = { package = "mdshared-md-render", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2fe67cbd8fd5492382b2a7a852de3c214df223a5" }
 
 [dev-dependencies]
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ce0a195568db937bee836fa49721000bef936e16" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2fe67cbd8fd5492382b2a7a852de3c214df223a5" }
