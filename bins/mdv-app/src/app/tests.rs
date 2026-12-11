@@ -21,6 +21,8 @@ pub(super) fn app(files: &[&str]) -> App {
         ..Args::default()
     };
     let mut app = App::new(args, Workspace::new(None), None);
+    app.print_root =
+        Some(std::env::temp_dir().join(format!("mdview-test-print-{}", std::process::id())));
     app.scale = 1.0;
     app.size = (1280, 800);
     app.setup();
@@ -2338,6 +2340,8 @@ fn previews_app() -> App {
         ..Args::default()
     };
     let mut app = App::new(args, Workspace::new(None), None);
+    app.print_root =
+        Some(std::env::temp_dir().join(format!("mdview-test-print-{}", std::process::id())));
     app.scale = 1.0;
     app.size = (1000, 600);
     app.setup();

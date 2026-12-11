@@ -3,7 +3,7 @@
 //! Export asks where to save in the system's Save dialog, which runs on a helper thread like the
 //! Open dialogs; the HTML is then made on that same thread (formulas and diagrams are drawn by
 //! the engine process, which can take a moment) and the window only hears how it went. Print has
-//! no dialog: it writes the page to a temporary file and opens it in the default browser, which
+//! no dialog: it writes the page to a private file of the user's own and opens it in the default browser, which
 //! shows its own print dialog. Neither touches the page on screen.
 
 use super::*;
@@ -28,9 +28,10 @@ const PRINT_WORKING: &str = "Preparing to print…";
 const PRINT_OPENED: &str = "Opened in the browser to print";
 const FAILED_WRITE: &str = "Could not save the HTML file";
 const FAILED_PRINT: &str = "Could not open the browser to print";
+const FAILED_NO_FOLDER: &str = "No private folder to print from";
 const BUSY: &str = "Another export is still running";
 
-/// Printable pages older than this are removed from the temporary folder at the next print.
+/// Printable pages older than this are removed from the print folder at the next print.
 const PRINT_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What the helper thread needs, copied from the active tab so the window stays free.
@@ -104,30 +105,167 @@ fn safe_stem(stem: &str) -> String {
     }
 }
 
-/// Where a printable copy goes: `mdview-print` in the temporary folder, one file per print.
-fn print_path(stem: &str, now_ms: u128) -> PathBuf {
-    std::env::temp_dir()
-        .join("mdview-print")
+/// The folder the printable copies are kept under (they go in `mdview-print` inside it): a place
+/// of the user's own, never the shared temporary folder, where the page (the document's text and
+/// pictures) could be read, or its folder made first, by another account. Beside the settings
+/// file when `MDVIEW_SETTINGS` names one by an absolute path (a scratch run keeps its own), else
+/// the data folder. With neither there is no safe place, and no print.
+fn print_root() -> Option<PathBuf> {
+    let settings = std::env::var_os("MDVIEW_SETTINGS").map(PathBuf::from);
+    print_root_in(
+        settings.as_deref(),
+        mdshared_app::settings::data_dir("mdview"),
+    )
+}
+
+/// `print_root` with the two places it looks given, so a test can name them.
+fn print_root_in(settings: Option<&Path>, data_dir: Option<PathBuf>) -> Option<PathBuf> {
+    settings
+        .and_then(Path::parent)
+        .filter(|d| d.is_absolute())
+        .map(Path::to_path_buf)
+        .or(data_dir)
+}
+
+/// Where a printable copy goes under `root`: one file per print.
+fn print_path_in(root: &Path, stem: &str, now_ms: u128) -> PathBuf {
+    root.join("mdview-print")
         .join(format!("{}-{now_ms}.html", safe_stem(stem)))
 }
 
-/// Removes printable pages of earlier days from `dir`, so the folder does not grow.
-fn clean_print_folder(dir: &Path, keep: Duration) {
+/// Makes `dir` (a `mdview-print` folder) for this user alone: mode 0700 on Unix. A path that is a
+/// link, or not a folder, is refused, never followed; an older folder that is looser is tightened
+/// (when the filesystem has modes). Whose the folder is, is checked when a page is made in it.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "the print folder is not a folder",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.mode() & 0o077 != 0 {
+            // Without modes (vfat, exFAT, SMB) this fails and the folder stays as it is.
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(())
+}
+
+/// The owner of a file, where there is one to compare (Unix).
+#[cfg(unix)]
+fn owner_of(meta: &std::fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.uid())
+}
+#[cfg(not(unix))]
+fn owner_of(_: &std::fs::Metadata) -> Option<u32> {
+    None
+}
+
+/// Whether `name` is a page this module made: `<stem>-<digits>.html`.
+fn is_print_page(name: &str) -> bool {
+    name.strip_suffix(".html")
+        .and_then(|n| n.rsplit_once('-'))
+        .is_some_and(|(stem, ms)| {
+            !stem.is_empty() && !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// Removes printable pages of earlier days from `dir`, so the folder does not grow. Only files
+/// made here (`<stem>-<digits>.html`), only plain files (a link or a folder is left alone), and
+/// where `owner` is given only the ones of that owner.
+fn clean_print_folder(dir: &Path, keep: Duration, owner: Option<u32>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
+        let named = entry.file_name().to_str().is_some_and(is_print_page);
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let mine = owner.is_none() || owner_of(&meta) == owner;
+        let old = meta
+            .modified()
             .ok()
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age > keep);
-        if old && path.extension().is_some_and(|e| e == "html") {
-            let _ = std::fs::remove_file(path);
+        if named && mine && old && meta.file_type().is_file() {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// Writes `html` as a new printable page under `root` and returns its path. The folder is made
+/// private and must be this user's; the file is made new (never through a link at its name) and
+/// owner-only. On the way, pages of earlier days go, and (`legacy`) so do this user's pages that
+/// older versions left in the shared temporary folder.
+fn write_page(
+    root: &Path,
+    stem: &str,
+    now_ms: u128,
+    html: &str,
+    legacy: Option<&Path>,
+) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind, Write};
+    let dir = root.join("mdview-print");
+    private_dir(&dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    for n in 0..100 {
+        let path = print_path_in(root, stem, now_ms + n);
+        let mut file = match options.open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        // The file is ours, so its owner is this user's id: the folder must have the same one,
+        // or it is somebody else's and nothing is written in it.
+        let mine = file.metadata().ok().and_then(|m| owner_of(&m));
+        let dir_meta = std::fs::symlink_metadata(&dir)?;
+        if !dir_meta.file_type().is_dir() || mine != owner_of(&dir_meta) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "not this user's folder",
+            ));
+        }
+        clean_print_folder(&dir, PRINT_KEEP, mine);
+        let shared = legacy
+            .filter(|old| std::fs::symlink_metadata(old).is_ok_and(|m| m.file_type().is_dir()));
+        if let Some(old) = shared {
+            clean_print_folder(old, Duration::ZERO, mine);
+            let _ = std::fs::remove_dir(old);
+        }
+        file.write_all(html.as_bytes())?;
+        return Ok(path);
+    }
+    Err(Error::new(ErrorKind::AlreadyExists, "no free name"))
 }
 
 fn send(proxy: &LoopProxy, progress: Progress) {
@@ -187,7 +325,7 @@ impl App {
         });
     }
 
-    /// Print: a printable copy in the temporary folder, opened in the default browser.
+    /// Print: a printable copy in the user's own print folder, opened in the default browser.
     pub(super) fn print_page(&mut self) {
         if self.exporting {
             self.ws.set_status(BUSY);
@@ -196,6 +334,7 @@ impl App {
         let (Some(job), Some(proxy)) = (self.export_job(), self.proxy.clone()) else {
             return;
         };
+        let root = self.print_root.clone().or_else(print_root);
         self.exporting = true;
         self.ws.set_status(PRINT_WORKING);
         let spawned = std::thread::Builder::new()
@@ -206,14 +345,22 @@ impl App {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_millis());
-                    let path = print_path(&job.stem, now);
-                    let made = path.parent().is_some_and(|dir| {
-                        clean_print_folder(dir, PRINT_KEEP);
-                        std::fs::create_dir_all(dir).is_ok()
-                    }) && job
-                        .html(true)
-                        .is_some_and(|html| std::fs::write(&path, html.as_bytes()).is_ok());
-                    let opened = made && platform::open_file(&path, &["html", "htm"]);
+                    let legacy = std::env::temp_dir().join("mdview-print");
+                    let made = match root {
+                        None => Err(FAILED_NO_FOLDER),
+                        Some(root) => job.html(true).ok_or(FAILED_PRINT).and_then(|html| {
+                            write_page(&root, &job.stem, now, &html, Some(&legacy))
+                                .map_err(|_| FAILED_PRINT)
+                        }),
+                    };
+                    let path = match made {
+                        Ok(path) => path,
+                        Err(message) => {
+                            send(&proxy, Progress::Failed(message));
+                            return;
+                        }
+                    };
+                    let opened = platform::open_file(&path, &["html", "htm"]);
                     send(
                         &proxy,
                         if opened {
@@ -279,9 +426,16 @@ mod tests {
         );
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mdview-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn a_printable_copy_gets_a_safe_name_in_its_own_folder() {
-        let p = print_path("my: file/name?", 42);
+        let p = print_path_in(Path::new("/r"), "my: file/name?", 42);
         assert_eq!(p.file_name().unwrap(), "my__file_name_-42.html");
         assert_eq!(p.parent().unwrap().file_name().unwrap(), "mdview-print");
         assert_eq!(safe_stem(""), "document");
@@ -291,20 +445,94 @@ mod tests {
     }
 
     #[test]
-    fn only_old_html_files_leave_the_print_folder() {
-        let dir = std::env::temp_dir().join(format!("mdview-print-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.html"), "x").unwrap();
-        std::fs::write(dir.join("keep.txt"), "x").unwrap();
+    fn the_print_folder_is_beside_the_settings_file_else_the_data_folder_else_none() {
+        let abs = std::env::temp_dir().join("s").join("settings.ini");
+        let data = Some(PathBuf::from("/data/mdview"));
+        assert_eq!(
+            print_root_in(Some(&abs), data.clone()),
+            Some(std::env::temp_dir().join("s"))
+        );
+        assert_eq!(
+            print_root_in(None, data.clone()),
+            Some(PathBuf::from("/data/mdview"))
+        );
+        // A relative settings path names no place of its own.
+        assert_eq!(
+            print_root_in(Some(Path::new("settings.ini")), data.clone()),
+            data
+        );
+        // Neither: no print, and never the shared temporary folder.
+        assert_eq!(print_root_in(None, None), None);
+        assert_eq!(print_root_in(Some(Path::new("x/settings.ini")), None), None);
+    }
+
+    #[test]
+    fn a_page_is_written_new_and_never_over_an_existing_name() {
+        let root = scratch("write");
+        let a = write_page(&root, "doc", 5, "one", None).unwrap();
+        // The same millisecond again: the next name, the first page untouched.
+        let b = write_page(&root, "doc", 5, "two", None).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "two");
+        assert!(is_print_page(b.file_name().unwrap().to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_pages_made_here_leave_the_print_folder() {
+        let dir = scratch("clean");
+        for name in [
+            "a-1.html",
+            "my-doc-22.html",
+            "b.html",
+            "c-x.html",
+            "-3.html",
+            "d-4.txt",
+        ] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        std::fs::create_dir(dir.join("e-5.html")).unwrap();
         // Nothing is older than a day, so nothing goes.
-        clean_print_folder(&dir, PRINT_KEEP);
-        assert!(dir.join("a.html").exists());
-        // Everything is older than nothing, but only the page is removed.
+        clean_print_folder(&dir, PRINT_KEEP, None);
+        assert!(dir.join("a-1.html").exists());
+        // Everything is older than nothing, but only `<stem>-<digits>.html` files are removed.
         std::thread::sleep(Duration::from_millis(20));
-        clean_print_folder(&dir, Duration::from_millis(1));
-        assert!(!dir.join("a.html").exists());
-        assert!(dir.join("keep.txt").exists());
+        clean_print_folder(&dir, Duration::from_millis(1), None);
+        assert!(!dir.join("a-1.html").exists());
+        assert!(!dir.join("my-doc-22.html").exists());
+        for kept in ["b.html", "c-x.html", "-3.html", "d-4.txt", "e-5.html"] {
+            assert!(dir.join(kept).exists(), "{kept} was removed");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_print_folder_that_is_a_link_is_refused_and_the_target_left_alone() {
+        let root = scratch("link");
+        let target = root.join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("old-1.html"), "x").unwrap();
+        std::os::unix::fs::symlink(&target, root.join("mdview-print")).unwrap();
+        assert!(write_page(&root, "doc", 9, "secret", None).is_err());
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_print_folder_and_page_are_for_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("priv");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = root.join("mdview-print");
+        // An older, looser folder is tightened.
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let page = write_page(&root, "doc", 1, "x", None).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&page), 0o600);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

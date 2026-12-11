@@ -227,6 +227,8 @@ struct App {
     dialog_open: bool,
     /// An export or print is under way on its helper thread; a second request waits for it.
     exporting: bool,
+    /// Where print copies go instead of the live place; set by tests so none can reach real data.
+    print_root: Option<PathBuf>,
     incoming: Option<Receiver<Request>>,
     watcher: Option<FileWatcher>,
     /// The folders the watcher follows for the Files pane: the tree's root and expanded folders
@@ -424,6 +426,7 @@ impl App {
             #[cfg(not(windows))]
             dialog_open: false,
             exporting: false,
+            print_root: None,
             incoming: None,
             watcher: None,
             watch_due: None,
