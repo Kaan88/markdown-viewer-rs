@@ -90,6 +90,27 @@ menus, the Settings dropdowns) are not the app's to style and stay opaque.
   `-dark`, the page menu over a heading and a table of `everything.md`, the text blurred under it
   (looked at, both themes).
 
+### Scroll bars that keep paging while held (`scroll::BarPointer`)
+
+The page's, the Files and Outline panes' and a dialog list's scrollbars are driven by the
+toolkit's `scroll::BarPointer`, one per scroller (`ui::BarPointers`, on `App`). `Drag::Thumb`
+(with its `f32` grab) and `App::thumb_to` are gone; a press the bar takes is `Drag::Bar(target)`.
+Each call builds the bar's `Viewport` and `Bars` from `scroll_geom` (`App::bar_view`) and writes
+the offset back with `set_scroll`.
+
+- A press on the track pages towards it at once by 90 % of the view, as before (the pointer's
+  `overlap` is set to a tenth of the view at each press), and while the button is held pages
+  again after 200 ms, then every 50 ms (`App::bar_tick` from `App::timers`, which wakes at the
+  pointer's `deadline`), until the thumb reaches the pointer or the end. The bar stays drawn
+  active while its track is held.
+- The thumb is held where it was taken and dragged in `f64`.
+- `App::end_held` (focus lost) lets go of every bar: a held track stops, a dragged thumb stays.
+- **Tests** (`app/bar_tests.rs`): holding the page's track pages again after 200 ms and stops with
+  the thumb at the pointer, before the end (fails with the repeat undone); a lost focus stops a
+  held track and a later release does nothing (fails without the `let_go` in `end_held`); a
+  dragged thumb moves the page from where it was taken and stays after a lost focus.
+- No visible change at rest: the shots are byte-identical to the frosted-menus commit's.
+
 ## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
 
 The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the

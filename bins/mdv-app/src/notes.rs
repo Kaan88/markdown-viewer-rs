@@ -508,10 +508,7 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
         let active = c.hover == Some(thumb_hit)
             || matches!(
                 ui.drag,
-                Some(crate::ui::Drag::Thumb {
-                    target: Scroller::Pane(Side::Files),
-                    ..
-                })
+                Some(crate::ui::Drag::Bar(Scroller::Pane(Side::Files)))
             );
         crate::panes::draw_scrollbar(c.p, &pal, track, thumb, active);
         c.hit(thumb_hit, track);

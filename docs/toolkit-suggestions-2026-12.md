@@ -64,3 +64,4 @@ Considered and not suggested at this pin: `window_state::Saver` and `restore_pla
 ## Adopted (branch `feat/toolkit-pieces`, toolkit pin ce0a195, 2026-12-11)
 
 - **Frosted menus** (`menu::Glass`, #349): adopted for every menu the app opens (`ui::menu_look`, `Popup::under_changed`, `Popup::set_high_contrast`). `MenuStrip::joined` has no place (no menu bar).
+- **Scroll bars that keep paging while held** (`scroll::BarPointer`, #220): adopted for the page, Files, Outline and dialog-list bars (`ui::BarPointers`, `Drag::Bar`, `App::bar_view`, `App::bar_tick` in `App::timers`, let go in `App::end_held`).

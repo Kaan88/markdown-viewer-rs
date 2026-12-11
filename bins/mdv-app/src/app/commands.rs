@@ -1470,6 +1470,18 @@ impl App {
                 at(d);
             }
         }
+        // A scrollbar's track held: it pages on (200 ms, then every 50 ms).
+        for target in crate::ui::BarPointers::ALL {
+            let Some(due) = self.bar_ptrs.get(target).deadline() else {
+                continue;
+            };
+            if now >= due {
+                self.bar_tick(target, now);
+            }
+            if let Some(d) = self.bar_ptrs.get(target).deadline() {
+                at(d);
+            }
+        }
         // The find box's selection held past one of its ends: its text scrolls on.
         if let Some(due) = self.find_pointer.deadline() {
             if now >= due {

@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::textfield::FieldHit;
+use mdshared_ui::scroll::Bars;
+use mdshared_ui::viewport::Viewport;
 
 impl App {
     // ---- pointer -------------------------------------------------------------------------------
@@ -230,7 +232,17 @@ impl App {
                     Side::Outline => self.ui.panes.outline_w = next,
                 }
             }
-            Drag::Thumb { target, grab } => self.thumb_to(target, y - grab),
+            Drag::Bar(target) => {
+                if let Some((mut vp, bars)) = self.bar_view(target) {
+                    let out = self
+                        .bar_ptrs
+                        .get_mut(target)
+                        .pointer_move(&mut vp, bars, x, y);
+                    if out.scrolled {
+                        self.set_scroll(target, vp.offset.1 as f32);
+                    }
+                }
+            }
             Drag::Select => {
                 let (vr, px, py) = self.page_point(x, y);
                 let h = vr.h * self.scale;
@@ -333,15 +345,28 @@ impl App {
         }
     }
 
-    pub(super) fn thumb_to(&mut self, target: Scroller, thumb_y: f32) {
-        let Some((area, content, view, offset)) = self.scroll_geom(target) else {
+    /// `target`'s scroll as the toolkit's bar pointer takes it: the view (`f64`, down only) and
+    /// the bar, as `scroll_geom` and the drawing make it.
+    pub(super) fn bar_view(&self, target: Scroller) -> Option<(Viewport, Bars)> {
+        let (area, content, view, offset) = self.scroll_geom(target)?;
+        let bars = (panes::scrollbar(area, content, view, offset), None);
+        let mut vp = Viewport::new((0.0, f64::from(content)), (0.0, f64::from(view)));
+        vp.offset.1 = f64::from(offset);
+        Some((vp, bars))
+    }
+
+    /// A held track's repeat is due at `now`: one more page, unless the thumb has reached the
+    /// pointer or the end. A scroller that is gone lets go.
+    pub(super) fn bar_tick(&mut self, target: Scroller, now: Instant) {
+        let Some((mut vp, bars)) = self.bar_view(target) else {
+            self.bar_ptrs.get_mut(target).cancel();
             return;
         };
-        let Some((track, thumb)) = panes::scrollbar(area, content, view, offset) else {
-            return;
-        };
-        let next = panes::offset_for_thumb(track, thumb.h, thumb_y, content, view);
-        self.set_scroll(target, next);
+        let out = self.bar_ptrs.get_mut(target).tick(&mut vp, bars, now);
+        if out.scrolled {
+            self.set_scroll(target, vp.offset.1 as f32);
+            self.wants_frame = true;
+        }
     }
 
     /// Counts this press with the last ones: 1, 2 or 3 for a single, double or triple click.
@@ -456,20 +481,20 @@ impl App {
                 self.ui.drag = Some(Drag::Splitter { side, x, width });
             }
             Hit::ScrollBar(target) => {
-                let Some((area, content, view, offset)) = self.scroll_geom(target) else {
+                // The thumb is held where it was taken; a press on the track pages towards the
+                // press by 90 % of the view, as it always did, and again while it is held.
+                let Some((mut vp, bars)) = self.bar_view(target) else {
                     return;
                 };
-                let Some((_, thumb)) = panes::scrollbar(area, content, view, offset) else {
-                    return;
-                };
-                if y >= thumb.y && y < thumb.bottom() {
-                    self.ui.drag = Some(Drag::Thumb {
-                        target,
-                        grab: y - thumb.y,
-                    });
-                } else {
-                    let step = view * 0.9 * if y < thumb.y { -1.0 } else { 1.0 };
-                    self.set_scroll(target, offset + step);
+                let overlap = 0.1 * vp.view.1;
+                let bar = self.bar_ptrs.get_mut(target);
+                *bar = bar.overlap(overlap);
+                let out = bar.press(&mut vp, bars, x, y, Instant::now());
+                if out.over {
+                    self.ui.drag = Some(Drag::Bar(target));
+                }
+                if out.scrolled {
+                    self.set_scroll(target, vp.offset.1 as f32);
                 }
             }
             Hit::Page => {
@@ -540,6 +565,16 @@ impl App {
             if drag == Drag::FindSelect {
                 self.find_pointer.release();
             }
+            if let Drag::Bar(target) = drag {
+                match self.bar_view(target) {
+                    Some((_, bars)) => {
+                        let _ = self.bar_ptrs.get_mut(target).release(bars, x, y);
+                    }
+                    None => {
+                        self.bar_ptrs.get_mut(target).cancel();
+                    }
+                }
+            }
             self.redraw();
             return;
         }
@@ -570,6 +605,8 @@ impl App {
         self.ui.pressed = None;
         self.ws.pointer_cancel();
         self.find_pointer.cancel();
+        // A held track stops paging; a dragged thumb stays where it was dragged to.
+        mdshared_ui::press::LetGo::let_go(&mut self.bar_ptrs);
         if let Some(show) = self.ui.present.as_mut() {
             show.cancel_press();
             show.overview_cancel();

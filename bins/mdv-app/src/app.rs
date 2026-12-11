@@ -51,6 +51,8 @@ use winit::window::{
     CursorIcon, ResizeDirection, Theme as WinTheme, Window, WindowId, WindowLevel,
 };
 
+#[cfg(test)]
+mod bar_tests;
 mod cards;
 mod commands;
 mod crash;
@@ -288,6 +290,8 @@ struct App {
     pinch: mdshared_ui::window::PinchZoom,
     /// The mouse in the find box: clicks, drags and the scroll past its ends (`find_hit`).
     find_pointer: crate::textfield::Pointer,
+    /// The pointer on each scroller's bar (toolkit `scroll::BarPointer`).
+    bar_ptrs: crate::ui::BarPointers,
     cursor: CursorIcon,
     last_title: String,
     /// The active file, to follow it in the Files tree when it changes.
@@ -468,6 +472,7 @@ impl App {
                 platform::double_click_time(),
                 (CLICK_SLOP, CLICK_SLOP),
             ),
+            bar_ptrs: crate::ui::BarPointers::new(),
             cursor: CursorIcon::Default,
             last_title: String::new(),
             last_active: None,
@@ -796,10 +801,7 @@ impl App {
                     Some(Drag::Splitter {
                         side: Side::Files,
                         ..
-                    }) | Some(Drag::Thumb {
-                        target: Scroller::Pane(Side::Files),
-                        ..
-                    })
+                    }) | Some(Drag::Bar(Scroller::Pane(Side::Files)))
                 );
                 sig((
                     common,
@@ -824,10 +826,7 @@ impl App {
                     Some(Drag::Splitter {
                         side: Side::Outline,
                         ..
-                    }) | Some(Drag::Thumb {
-                        target: Scroller::Pane(Side::Outline),
-                        ..
-                    })
+                    }) | Some(Drag::Bar(Scroller::Pane(Side::Outline)))
                 );
                 let backlinks: Vec<(&str, &str)> = self
                     .ws
@@ -847,13 +846,7 @@ impl App {
                 ))
             }
             Region::Page => {
-                let drag = matches!(
-                    ui.drag,
-                    Some(Drag::Thumb {
-                        target: Scroller::Page,
-                        ..
-                    })
-                );
+                let drag = matches!(ui.drag, Some(Drag::Bar(Scroller::Page)));
                 let missing = self.ws.active_tab().map(|t| t.is_missing());
                 let recents = if self.ws.active().is_none() {
                     sig(self.ws.recents())

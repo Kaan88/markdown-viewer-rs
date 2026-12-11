@@ -10,6 +10,7 @@ use crate::theme::Palette;
 use crate::tree::{FileTree, new_tree};
 use mdshared_ui::anim::Animator;
 use mdshared_ui::menu::{Entrance, Glass, Look};
+use mdshared_ui::scroll::BarPointer;
 use mdshared_ui::submenu::{Cascade, Outcome};
 use mdview::commands::CommandId;
 use mdview_render::SourceKind;
@@ -766,11 +767,9 @@ pub enum Drag {
         x: f32,
         width: f32,
     },
-    /// A scrollbar thumb, grabbed `grab` logical px below its top.
-    Thumb {
-        target: Scroller,
-        grab: f32,
-    },
+    /// A scroller's bar holds the press: its thumb dragged, or its track held, paging on
+    /// (`ui::BarPointers`).
+    Bar(Scroller),
     /// Selecting text on the page.
     Select,
     /// Selecting in the find box.
@@ -779,6 +778,49 @@ pub enum Drag {
     Zoom {
         last: (f32, f32),
     },
+}
+
+/// The pointer on each scroller's bar, the toolkit's `scroll::BarPointer`: a thumb dragged from
+/// where it was taken (in `f64`), and a track held that pages once, again after 200 ms and then
+/// every 50 ms, until the thumb reaches the pointer. One per scroller: the page, the Files and
+/// Outline panes and a dialog's list.
+pub struct BarPointers([BarPointer; 4]);
+
+impl BarPointers {
+    pub const ALL: [Scroller; 4] = [
+        Scroller::Page,
+        Scroller::Pane(Side::Files),
+        Scroller::Pane(Side::Outline),
+        Scroller::Dialog,
+    ];
+
+    pub const fn new() -> BarPointers {
+        BarPointers([BarPointer::new(); 4])
+    }
+
+    fn index(target: Scroller) -> usize {
+        match target {
+            Scroller::Page => 0,
+            Scroller::Pane(Side::Files) => 1,
+            Scroller::Pane(Side::Outline) => 2,
+            Scroller::Dialog => 3,
+        }
+    }
+
+    pub fn get(&self, target: Scroller) -> &BarPointer {
+        &self.0[Self::index(target)]
+    }
+
+    pub fn get_mut(&mut self, target: Scroller) -> &mut BarPointer {
+        &mut self.0[Self::index(target)]
+    }
+}
+
+impl mdshared_ui::press::LetGo for BarPointers {
+    /// Drops every bar's hold and repeat, keeping where each one scrolled to.
+    fn let_go(&mut self) -> bool {
+        self.0[..].let_go()
+    }
 }
 
 pub struct Panes {
