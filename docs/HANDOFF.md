@@ -11,6 +11,58 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## A file is read and parsed off the interface thread (2026-12-11, branch `feat/background-load`, not released)
+
+Audit P-01, phase 3 item 6 of mdedit's `docs/work-plan-2026-12.md`. `Workspace::load` read and
+parsed on the interface thread, and `read_stable` can sleep between retries while a file changes,
+so a large file, a slow disk or a save in progress held the window still. The code is
+`bins/mdv-app/src/workspace/load.rs`; its `//!` comment is the full account.
+
+- **Where it runs.** A window's workspace is made with `Workspace::from_session_in_background`:
+  every read and parse of a tab's file (an open, a tab shown for the first time or after
+  `drop_idle`, F5, the watcher's reload, the reload that ends the editor's live text) runs on the
+  toolkit's `job::Job`, one thread per load (no new piece written; `pool` was not needed: one load
+  per tab at a time). The parse takes a `NotesView` (the notes `Config` and the `Arc` of the index
+  as they are when the load starts); the wiki-links are looked up again when the document arrives,
+  as after any read (`links_checked = 0`). A `--shot` and the tests (`Workspace::new`,
+  `from_session`) read in-line, through the same `read` and `apply`.
+- **What shows.** `open` puts the tab up at once with the file's name; until the document
+  arrives the page is the page colour and nothing else (new shots `loading-light` and
+  `loading-dark`, flag `--loading`). A reload keeps the page as it was until the new text is
+  there, then keeps the reader's place as before (`install_document`, the same remap).
+- **What arrives.** The job rings `Wake::Loaded`; `App::woken` calls `Workspace::take_loads`.
+  A tab holds at most one load (`Tab::pending`): a newer one replaces it (the old job is asked to
+  stop before its parse, and its result is never taken), a closed tab drops its load with it, and
+  any document given to the tab (`Tab::set_document`: the editor's live text, a wiki-link
+  re-parse) drops a load under way. A watcher wake while a load is under way marks it stale;
+  when it arrives the file's stamp is compared once and the file read again if it changed.
+- **Errors as before.** `open` opens the file in-line first (`load::check_readable`: open and
+  size, the read's own first step, with its words), so a missing, refused or too-large file opens
+  no tab and says what it said. A read that fails later on the worker closes the new tab again,
+  shows the tab shown before, and says `<path>: <error>`. A tab shown for the first time whose
+  file cannot be read gets the page saying so; a reload that fails keeps the page and says why.
+  A worker that panics (release builds unwind here) ends its load as a failed read.
+- **What still reads in-line**, because the next step needs the document at once: Back or Forward
+  to a file whose tab was closed (the place is a scroll offset), a backlink (the link is looked
+  for in the document), a Find in folder result, the start of a presentation (`load_now`). And,
+  as before, the wiki-link re-parse when a `[[name]]` must become a link (`parse_again`), and a
+  task box's tick, which reads the file it writes.
+- **The first frame.** `run` starts the active tab's load before the event loop exists, so the
+  read overlaps making the loop and the window; `resumed` waits for it with `wait_loads` until
+  `LOAD_WAIT` = 400 ms after launch (mdedit's value), then draws. A usual file shows in the first
+  frame as before; a slower one shows the window with its tab, and the page when it arrives. A
+  line asked for while the file is read (`--line`, the editor's "Preview in mdview" at a line) is
+  gone to when the page is there (`Reveal::Line`); `--scroll` in a window still needs the
+  document in the first frame.
+- **Tests** (`workspace/load.rs`, `app/tests.rs`), each with the read held by a test gate after
+  the read: the tab shows at once and the document after; the window handles clicks and draws
+  frames while the read is held and shows the page after the wake
+  (`a_slow_read_leaves_the_window_answering`); a newer reload replaces one under way, the older
+  result arriving later is dropped; a tab closed while its file is read takes nothing, and a new
+  tab in its place gets its own file; a reload on the worker keeps the reading position; a change
+  seen while the file is read is read after; the first frame waits until its deadline; a line
+  asked for while loading is gone to; errors are what they were.
+
 ## Toolkit pin ce0a195 and the toolkit's pieces (2026-12-11, branch `feat/toolkit-pieces`, not released)
 
 Phase 1 of mdedit's `docs/work-plan-2026-12.md`, mdview's half: the pin moves on, then the pieces
@@ -2289,6 +2341,7 @@ the renderer's font context, so system fonts are enumerated once.
 | Module | What is in it |
 |---|---|
 | `workspace.rs` | All tab, document, session, find, selection, link, scroll, outline, remote-image and status logic, headless and unit-tested. Ported from the Qt shell's `shell.rs`. One shared `DocumentRenderer`; only the active tab is laid out |
+| `workspace/load.rs` | Reading and parsing a tab's file on a worker (the toolkit's `job::Job`) in a window, in-line in a shot or a test; what a finished, failed or replaced load does; the first frame's wait |
 | `app.rs`, `app/input.rs`, `app/commands.rs` | State, region compose and present, the winit handler, pointer and key handling, every `CommandId`, wakes and timers |
 | `app/tests.rs` | A headless `App` at 1280x800 driven through the real handlers |
 | `chrome.rs`, `panes.rs`, `page.rs`, `overlays.rs` | Title row and command bar; Files and Outline panes and the overlay scrollbar; page blit, find and selection overlays, missing-file banner, remote-image bar, empty state; menus, dialogs, toast, link hint, tooltips |
