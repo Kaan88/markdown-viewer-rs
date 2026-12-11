@@ -103,6 +103,8 @@ pub enum Hit {
     PaneFace(usize),
     /// A row of the Notes face.
     NotesRow(usize),
+    /// The Notes face's button that opens the menu of sorts.
+    NotesSort,
     /// The Notes face's button that reads the library again.
     NotesRefresh,
     OutlineRow(usize),
@@ -155,6 +157,7 @@ impl Hit {
             | Hit::FilesOpenFolder
             | Hit::PaneFace(_)
             | Hit::NotesRow(_)
+            | Hit::NotesSort
             | Hit::NotesRefresh => Region::Files,
             Hit::Splitter(Side::Files) | Hit::ScrollBar(Scroller::Pane(Side::Files)) => {
                 Region::Files
@@ -208,6 +211,8 @@ pub enum Act {
     Recent(PathBuf),
     /// Add the file waiting to be added to the notes library group `i` of its list.
     LibraryPut(usize),
+    /// Show the notes library in the sort `s` from now on (kept in its `library.ini`).
+    NotesSort(mdshared_app::library::order::Sort),
     /// Open the Recent menu beside the item.
     RecentMenu,
     OpenLink(String),
@@ -245,6 +250,8 @@ pub enum PopupKind {
     Find,
     /// The groups of the notes library, to choose where a file is added.
     Library,
+    /// The sorts of the notes library, from its head's button.
+    NotesSort,
 }
 
 /// What a popup's overlay signature holds of one open menu: its highlighted row, its scroll in
@@ -892,6 +899,10 @@ pub struct Ui {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub drag: Option<Drag>,
+    /// The Notes face's manual drag: a note or a group held between the pane's rows (the
+    /// toolkit's model — armed by a press, started past its threshold, ended by a release,
+    /// Escape or a lost press). In every other sort nothing is armed.
+    pub notes_drag: mdshared_ui::dnd::Drag<crate::notes::Held, mdshared_ui::dnd::Place>,
     pub popup: Option<Popup>,
     pub dialog: Option<Dialog>,
     /// The tooltip waiting to show or showing, by the shared rules: the delay counted from the
@@ -946,6 +957,7 @@ impl Ui {
             hover: None,
             pressed: None,
             drag: None,
+            notes_drag: mdshared_ui::dnd::Drag::new(),
             popup: None,
             dialog: None,
             tips: mdshared_ui::tooltip::Tooltip::new().with_delay(crate::motion::TIP_DELAY),

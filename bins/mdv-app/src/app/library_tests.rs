@@ -366,6 +366,424 @@ fn the_palette_lists_the_library_notes_by_title_and_opens_the_one_chosen() {
     );
 }
 
+/// The palette follows the sort the library is in, as the pane's rows do: with the groups'
+/// order in `library.ini` (Kappa before Zeta), its notes come first there too.
+#[test]
+fn the_palette_lists_the_notes_in_the_order_the_library_is_shown_in() {
+    use crate::palette::Target;
+    let root = scratch("palette-order");
+    let lib = root.join("library");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("aaa.md"),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+    )
+    .unwrap();
+    std::fs::write(lib.join("zzz.md"), "# Kappa\n\n- [Mu note](<m/Mu.md>)\n").unwrap();
+    std::fs::create_dir_all(lib.join("a")).unwrap();
+    std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+    std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+    std::fs::create_dir_all(lib.join("m")).unwrap();
+    std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+    // The groups dragged the other way round: Kappa (zzz.md) first, Zeta (aaa.md) second.
+    std::fs::write(
+        lib.join("library.ini"),
+        "[library]\nsort=manual\ngroup=zzz.md\ngroup=aaa.md\n",
+    )
+    .unwrap();
+    let mut a = app_with(&lib, &[]);
+    a.command(CommandId::CommandPalette);
+    a.compose();
+    let notes: Vec<_> = palette_targets(&a)
+        .into_iter()
+        .filter_map(|t| match t {
+            Target::Note(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let at = |p: &Path| {
+        notes
+            .iter()
+            .position(|n| n.ends_with(p))
+            .unwrap_or_else(|| panic!("{p:?} not listed: {notes:?}"))
+    };
+    // Kappa's note is listed before Zeta's, as the library is shown in its pane.
+    let mu = Path::new("m").join("Mu.md");
+    let beta = Path::new("a").join("Beta.md");
+    assert!(at(&mu) < at(&beta), "{notes:?}");
+    assert!(
+        at(&beta) < at(&Path::new("a").join("Alpha.md")),
+        "{notes:?}"
+    );
+}
+
+/// Search results keep the group's name: a note in the palette carries its section in the
+/// hint ("Money"), whatever the pane shows at the row's end.
+#[test]
+fn the_palette_keeps_the_group_name_in_a_notes_hint() {
+    let (_, lib, _) = library("palette-hint", 1);
+    let mut a = app_with(&lib, &[]);
+    a.command(CommandId::CommandPalette);
+    a.compose();
+    let notes = a.ui.palette.as_ref().unwrap().listed_notes();
+    let budget = notes
+        .iter()
+        .find(|(t, _)| t == "Budget")
+        .expect("the library's note is listed");
+    assert_eq!(budget.1, "Money");
+}
+
+/// A tab open of a note the library lists goes in the library's log of opens (`opened.ini`,
+/// shared with mdedit), and the window's times know it at once, so the "Last opened" sort
+/// shows it. The log is written on a worker, so the test waits for the file. The note opened
+/// here is the *second* one as written, so only the open time can put it first.
+#[test]
+fn an_open_of_a_listed_note_is_written_to_the_librarys_log() {
+    use std::sync::mpsc::channel;
+    let root = scratch("opened");
+    let lib = root.join("library");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("aaa.md"),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(lib.join("a")).unwrap();
+    std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+    std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let alpha = lib.join("a/Alpha.md");
+    let (tx, rx) = channel();
+    a.ws.set_note_events(move |e| {
+        if let crate::workspace::NoteEvent::Opened(p) = e {
+            let _ = tx.send(p);
+        }
+    });
+    a.ws.open(&alpha).unwrap();
+    let opened = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the open is told");
+    assert!(
+        mdshared_app::paths::same_path(&opened, &alpha),
+        "{opened:?}"
+    );
+    // The window keeps it in its times: in Last opened the note opened is first, ahead of the
+    // one never opened (which the manual order would have kept first).
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(opened)));
+    a.ui.notes
+        .choose_sort(mdshared_app::library::order::Sort::Opened)
+        .unwrap();
+    let at = |a: &App, label: &str| {
+        a.ui.notes
+            .rows
+            .iter()
+            .position(|r| r.label == label)
+            .unwrap_or_else(|| panic!("no row {label}"))
+    };
+    assert!(
+        at(&a, "Alpha note") < at(&a, "Beta note"),
+        "{:?}",
+        a.ui.notes.rows
+    );
+    // The log in the library's folder has the note, as the path is written (forward slashes,
+    // under the folder).
+    let ini = lib.join("opened.ini");
+    let text = (0..2_000)
+        .find_map(|_| {
+            std::fs::read_to_string(&ini)
+                .ok()
+                .filter(|t| t.contains("a/Alpha.md"))
+        })
+        .unwrap_or_else(|| panic!("no log at {}", ini.display()));
+    assert!(text.contains("[opened]"), "{text}");
+    let _ = root;
+}
+
+/// A file the library does not list is recorded nowhere: the window's handler writes no log
+/// and keeps no time for it (only notes go in the log).
+#[test]
+fn an_open_of_a_file_the_library_does_not_list_writes_nothing() {
+    let (root, lib, outside) = library("opened-other", 1);
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    a.ws.open(&outside).unwrap();
+    a.compose();
+    let event = crate::workspace::NoteEvent::Opened(outside.clone());
+    a.woken(Wake::Note(event));
+    a.compose();
+    assert!(!lib.join("opened.ini").exists(), "no log was written");
+    // The file is open in a tab, and the pane's rows are the library's, none of it.
+    assert!(
+        !a.ui.notes.rows.iter().any(|r| r.label.contains("Outside")),
+        "the unlisted file is not a row: {:?}",
+        a.ui.notes.rows
+    );
+    let _ = root;
+}
+
+/// The notes' times are read on their thread: the face is drawn at once with no ages (the
+/// written order, every sort stable on it), and the rows follow the times when the wake
+/// brings them — no polling, the one wake.
+#[test]
+fn the_times_arrive_after_the_first_draw_and_the_rows_follow_them() {
+    use std::sync::mpsc::channel;
+    let (_, lib) = drag_library("times-arrive");
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = channel();
+    a.ui.notes.set_times_wake(move || _ = tx.send(()));
+    // Mu made just now, Beta an hour ago, Alpha two hours ago (times set before the read, so
+    // it sees them): under a sort by change, Mu first, then Beta, then Alpha.
+    let now = std::time::SystemTime::now();
+    let back = |path: &std::path::Path, secs: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(now - std::time::Duration::from_secs(secs)),
+            )
+            .unwrap();
+    };
+    back(&lib.join("m/Mu.md"), 5);
+    back(&lib.join("a/Beta.md"), 3600);
+    back(&lib.join("a/Alpha.md"), 7200);
+    click(&mut a, Hit::PaneFace(1));
+    a.compose();
+    let beta = lib.join("a/Beta.md");
+    assert!(
+        a.ui.notes.age(&beta, now).is_none(),
+        "the first draw has no times yet"
+    );
+    // No times yet: even a sort by time keeps the written order (every sort is stable on it).
+    a.ui.notes
+        .choose_sort(mdshared_app::library::order::Sort::Changed)
+        .unwrap();
+    let written: Vec<String> =
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|r| r.kind != Kind::Group)
+            .map(|r| r.label.clone())
+            .collect();
+    assert_eq!(written, ["Beta note", "Alpha note", "Mu note"]);
+    // The read lands on its thread: one wake, the ages are what was read, and the rows go
+    // by them — Mu, made last, first.
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("the times wake");
+    a.woken(Wake::LibraryTimes);
+    a.compose();
+    assert_eq!(
+        a.ui.notes.age(&beta, now),
+        Some("1 h".to_string()),
+        "the ages are what was read"
+    );
+    let sorted: Vec<String> =
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|r| r.kind != Kind::Group)
+            .map(|r| r.label.clone())
+            .collect();
+    assert_eq!(sorted, ["Mu note", "Beta note", "Alpha note"]);
+}
+
+/// A library of one group with two notes, the second named so the drags below can move it, and
+/// another group to drag into.
+fn drag_library(name: &str) -> (PathBuf, PathBuf) {
+    let root = scratch(name);
+    let lib = root.join("library");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("aaa.md"),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+    )
+    .unwrap();
+    std::fs::write(lib.join("zzz.md"), "# Kappa\n\n- [Mu note](<m/Mu.md>)\n").unwrap();
+    std::fs::create_dir_all(lib.join("a")).unwrap();
+    std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+    std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+    std::fs::create_dir_all(lib.join("m")).unwrap();
+    std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+    (root, lib)
+}
+
+/// A drag of the row named `from` by `dy` px (the pointer's move while the button is down),
+/// through the real handlers: press, move, release.
+fn drag(a: &mut App, from: &str, dy: f32) {
+    let i =
+        a.ui.notes
+            .rows
+            .iter()
+            .position(|r| r.label == from)
+            .unwrap_or_else(|| panic!("no row {from}"));
+    let r = a
+        .hit_rect(Hit::NotesRow(i))
+        .unwrap_or_else(|| panic!("row {from} is not on screen"));
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    assert!(a.ui.notes_drag.is_pressed(), "{from} is not held");
+    a.pointer_moved(r.cx(), r.cy() + dy);
+    a.left_release();
+    a.ui.last_press = None;
+    a.compose();
+}
+
+/// In the Manual sort a note drags into the place between two rows of its own file: the line
+/// moves (`move_note_before`, or to a section's end), and the pane is the new order.
+#[test]
+fn a_note_drags_to_another_place_in_its_group() {
+    let (_, lib) = drag_library("drag-note");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // Beta down one row: the pointer lands in Alpha's bottom half, the place before the row
+    // after it — the end of the group's own notes, after Alpha.
+    drag(&mut a, "Beta note", 44.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("aaa.md")).unwrap(),
+        "# Zeta\n\n- [Alpha note](<a/Alpha.md>)\n- [Beta note](<a/Beta.md>)\n"
+    );
+    let notes: Vec<&str> =
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|r| r.kind != Kind::Group)
+            .map(|r| r.label.as_str())
+            .collect();
+    assert_eq!(notes, ["Alpha note", "Beta note", "Mu note"]);
+}
+
+/// A note dragged into another group: the new place is written first and the old line goes
+/// second, so that whatever goes wrong the note is listed somewhere. Only the note's line
+/// moves; the rest of both files is what it was.
+#[test]
+fn a_note_drags_into_another_group() {
+    let (_, lib) = drag_library("drag-across");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // Alpha down one and a half rows: into Kappa's group, in Mu's top half, above it.
+    drag(&mut a, "Alpha note", 50.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("aaa.md")).unwrap(),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(lib.join("zzz.md")).unwrap(),
+        "# Kappa\n\n- [Alpha note](a/Alpha.md)\n- [Mu note](<m/Mu.md>)\n",
+        "the new place first, above Mu, the link relative to the library"
+    );
+}
+
+/// A group header drags below another group: `Order::move_group` puts it there, `library.ini`
+/// keeps the order, and the pane's groups follow it.
+#[test]
+fn a_group_drags_below_another_group() {
+    let (_, lib) = drag_library("drag-group");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // Zeta (the first group) down past Kappa's row: the end of the groups, below it.
+    drag(&mut a, "Zeta", 134.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("library.ini")).unwrap(),
+        "[library]\nsort=manual\ngroup=zzz.md\ngroup=aaa.md\n",
+        "the groups' order in the library's own file"
+    );
+    let groups: Vec<&str> =
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|r| r.kind == Kind::Group)
+            .map(|r| r.label.as_str())
+            .collect();
+    assert_eq!(groups, ["Kappa", "Zeta"]);
+}
+
+/// Escape puts the held row back: nothing is written, and the rows are what they were.
+#[test]
+fn escape_cancels_a_drag_and_nothing_moves() {
+    let (_, lib) = drag_library("drag-escape");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let before = std::fs::read_to_string(lib.join("aaa.md")).unwrap();
+    let i = row_of(&a, "Beta note");
+    let r = a.hit_rect(Hit::NotesRow(i)).unwrap();
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.pointer_moved(r.cx(), r.cy() + 44.0);
+    assert!(a.ui.notes_drag.is_dragging());
+    a.key_named(KeyName::Escape, None);
+    a.compose();
+    assert!(!a.ui.notes_drag.is_pressed(), "the drag is cancelled");
+    assert_eq!(
+        std::fs::read_to_string(lib.join("aaa.md")).unwrap(),
+        before,
+        "nothing was written"
+    );
+    // The pane still answers: the same click opens the note, as ever.
+    let tabs = a.ws.tab_count();
+    click(&mut a, Hit::NotesRow(i));
+    assert_eq!(a.ws.tab_count(), tabs + 1);
+}
+
+/// The window losing the focus (Alt+Tab mid-drag) cancels the held row: no release is faked,
+/// and nothing is written.
+#[test]
+fn a_lost_press_cancels_the_drag_and_nothing_moves() {
+    let (_, lib) = drag_library("drag-lost");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let before = std::fs::read_to_string(lib.join("aaa.md")).unwrap();
+    let i = row_of(&a, "Beta note");
+    let r = a.hit_rect(Hit::NotesRow(i)).unwrap();
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.pointer_moved(r.cx(), r.cy() + 44.0);
+    assert!(a.ui.notes_drag.is_dragging());
+    a.end_held();
+    a.compose();
+    assert!(!a.ui.notes_drag.is_pressed());
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), before);
+}
+
+/// In every other sort nothing drags: a press and a move on a note leave it where it is, and
+/// the release is the click it always was (the note opens). A section never holds.
+#[test]
+fn no_drag_outside_the_manual_sort() {
+    let (_, lib) = drag_library("drag-other");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    a.ui.notes
+        .choose_sort(mdshared_app::library::order::Sort::Name)
+        .unwrap();
+    a.compose();
+    let before = std::fs::read_to_string(lib.join("aaa.md")).unwrap();
+    let tabs = a.ws.tab_count();
+    // A press and a move on a note: no drag arms, and the release away from the row is
+    // nothing (a button not released where it was pressed).
+    let i = row_of(&a, "Beta note");
+    let r = a.hit_rect(Hit::NotesRow(i)).unwrap();
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.pointer_moved(r.cx(), r.cy() + 44.0);
+    a.left_release();
+    a.ui.last_press = None;
+    a.compose();
+    assert!(!a.ui.notes_drag.is_pressed(), "no drag in another sort");
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), before);
+    assert_eq!(a.ws.tab_count(), tabs, "the move was no drop and no click");
+    // A plain press and release on the row is the click it always was: the note opens.
+    click(&mut a, Hit::NotesRow(i));
+    assert_eq!(a.ws.tab_count(), tabs + 1);
+    // A section row does not hold either: the click folds it.
+    let rows = a.ui.notes.rows.len();
+    let zeta = row_of(&a, "Zeta");
+    click(&mut a, Hit::NotesRow(zeta));
+    assert!(
+        a.ui.notes.rows.len() < rows,
+        "the section folded, as a click does"
+    );
+}
+
 #[test]
 fn a_note_the_library_lists_but_disk_does_not_is_listed_and_cannot_be_chosen() {
     use super::tests::type_text;

@@ -11,6 +11,89 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## The library sorts, ages, last opened, and a manual order (2026-12-12, branch `feat/p3-library`, not released)
+
+Phase 3, items 2 to 4 of the 2026-12 work plan, mdview's half (mdedit built the same beside it;
+the toolkit's model is `2fe67cb`, #363). The pin moves to `2fe67cb` first; then the pieces, one
+commit each.
+
+- **The pin** (`ce0a195` → `2fe67cb`, D-001): only `crates/mdshared-app` changed in the range;
+  no deprecation, no feature, no `allow`. `Cargo.lock` moves the ten toolkit source revisions;
+  two dependency lines shift inside versions already in the tree. All 224 shots of
+  `tests/shots.sh` byte-identical between the two pins (a cmp loop over the two runs).
+- **The sort**: the button left of Refresh in the Notes head opens the menu of `Sort::ALL` by
+  `label()`, ticked on the current one (`--menu notes-sort` shoots it); a choice is written to
+  the library's `library.ini` and the rows are built again. `Order::read` goes wherever the
+  library is read (`Notes::load`: the face shown, Refresh, after an add; there is no library
+  watcher, so mdedit's own change of the file is taken at the next read). The rows come from
+  `tree::rows(&order::arranged(..), &folded)`, and the palette's notes follow the same order.
+  A sort that cannot be kept (an unwritable folder) still shows in this window, and the status
+  strip says why. The words are `Sort::label`'s (D-003): mdview is English only.
+- **The age** (mdedit's D-307, mdview's D-004): a note row shows `times.age(path, now)` at its
+  right end where it showed the note's folder; a note whose file is gone shows no age and keeps
+  its folder; groups and sections keep their home folder. The palette keeps the group and
+  section in a note's hint. The times are read on a thread of their own (D-006; mdedit's read
+  cost 42 ms with 312 notes): `Notes::load` builds its rows at once from the times known
+  before — on the first read none, every sort stable on the written order — and the rows
+  follow the new times on the job's one wake. mdview's one write to a note's file (a task box
+  ticked) reaches the library through a new workspace sink (`NoteEvent::Saved`, the wake
+  `Wake::Note`), and the times look at the file again.
+- **Last opened**: `Workspace::open` tells the sink `NoteEvent::Opened` when a tab is pushed;
+  the window finds the library's entry (`tree::listing`), writes the log on a worker
+  (`record_open`: it fsyncs), and applies `times.opened` at once, so the Last opened sort
+  shows the note at once. An unlisted file writes nothing. An open made before the library has
+  been read (the first frame's file, a Files-row open in a window that never showed the face or
+  the palette) is not recorded: the window does not read the library behind the reader for it.
+- **The manual drag** (D-005): the toolkit's `dnd::Drag` on a press of a note or group row, the
+  Manual sort only; the drop line and the held row's ghost drawn inside the pane; the Files
+  region's signature carries the drag (source, target, pointer), so the pane follows the
+  pointer. The drop is the toolkit's writers: `move_note_before` in one file
+  (`move_note` / `move_note_in_group` for a section's end), `add_note_before` /
+  `add_note_in_group` first and `remove_note` second across files, `Order::move_group` +
+  `Order::write` for a group; then `Notes::load` (the library, the order and the times are read
+  again). The files are read decoded (a byte order mark kept; a file that is not UTF-8 text or
+  UTF-16 refused), written through `files::replace`, and the new text is checked to read back
+  as the old notes plus the move; a refusal is said in the status strip, and a half move
+  ("the note is in both now") names what to do. `tree::note_drop`'s `group` is a **row** index,
+  not an index into `library.groups` (the pane's rows are the arranged library's): the group's
+  file is the group row's key. Escape cancels (`App::escape`), a lost press lets go in the
+  window's `press::let_go_all` list; a release is never faked.
+- **Tests**, each checked to fail with its piece undone: the sort read from and written to
+  `library.ini` (two undos: the read, the write); the rows in each sort, and the time sorts by
+  the times taken with the library; an age from those times, none for a gone note, a saved
+  note looked at again; the palette keeping the group name in the hint; a ticked task box
+  telling the sink (a refused tick telling nothing); an open of the second note as written
+  putting it first in Last opened, the log holding it; an unlisted file recorded nowhere; a
+  note dragged to another place in its file; into another group (both files' bytes); a group
+  dragged below another; Escape cancelling; a lost press cancelling; no drag outside Manual.
+  The task-tick test was caught by the release workspace run (the open fires its own event
+  first; the sink is set after the open).
+- **The times read off the window's thread** (2026-12-12, D-006, the owner's change after the
+  review): `Notes::load` starts `Times::read` on the toolkit's `job::Job` and builds its rows
+  from the times known before (first read: none, sorts stable); the one wake
+  (`Wake::LibraryTimes`) applies them — `take_times` takes only the newest read's result, so
+  a read a newer one let go applies nothing. Without a wake (a shot, a test) the read is in
+  line, so the shots keep their times at once. Tests: the times arrive after the first draw
+  and the rows follow them (fails with the read in line); an older read's result is never
+  applied after a newer (fails with stale results drained).
+- **Shots** (`tests/shots.sh`), both themes, looked at: `menu-notes-sort-*` (the menu open,
+  "Last changed" ticked, on a scratch library with a `library.ini`), `notes-pane-*` (moved: the
+  ages at the note rows; the script now sets each note file's time to a fixed mid-bucket
+  offset, so every run draws the same words), `notes-pane-sorted-changed-*` (the pane in Last
+  changed), `notes-drag-*` (`--notes-drag <title>`: a held note, the line, the ghost). The
+  moved `notes-pane-*` mean a future pin move compares them with the ages in mind (the same
+  fixed times, the same words — byte-identical is still the rule).
+- **Budgets**: `docs/measurements/2026-12-12-library-times-against-main.md` (9 interleaved
+  runs against `origin/main`, a 300-note library read at launch, the PC at 21 % load: first
+  frame medians 425.8 and 430.0 ms, level, and B's spread a quarter of A's; private memory
+  16.6 and 16.9 MiB, +372 KiB). The earlier, before-the-change figures are in
+  `2026-12-12-library-against-main.md`.
+- **Not verified**: by hand in a real window with mdedit running beside it (both writing the
+  library); Linux and macOS (CI only); `times.refresh` after a save on a differently-spelled
+  path (the toolkit's `same_note` covers spelling, not tried by hand here).
+
+---
+
 ## A file is read and parsed off the interface thread (2026-12-11, branch `feat/background-load`, not released)
 
 Audit P-01, phase 3 item 6 of mdedit's `docs/work-plan-2026-12.md`. `Workspace::load` read and

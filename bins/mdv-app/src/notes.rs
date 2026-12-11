@@ -1,12 +1,14 @@
-//! The Notes face of the Files pane: mdedit's notes library, read-only, and the one write the
-//! viewer makes to it, "Add this file to the notes library…".
+//! The Notes face of the Files pane: mdedit's notes library in the viewer, written to only
+//! through the shared writers (adding a file, and the Manual sort's drags; the open log is
+//! the toolkit's `record_open`).
 //!
 //! The library is mdedit's: its folder is named by `library_dir` in mdedit's `settings.ini`,
 //! found and read by [`mdshared_app::library::put`], and its rows are the shared
 //! [`mdshared_app::library::tree`]. Nothing here reads the library at launch: the folder is
 //! looked at once, on a helper thread once the window runs ([`find_library`]; is there one, so
 //! the head offers the face), and read when the face is first shown, and again on Refresh or
-//! after an add. There is no timer and no watcher.
+//! after an add, with the sort (`library.ini`) and the times beside it. There is no timer and
+//! no watcher.
 //!
 //! A build never reads the owner's library by accident (mdedit D-067): with no session (a shot,
 //! `--no-session`) or with a scratch `MDVIEW_SETTINGS`, the library is found only through an
@@ -16,15 +18,20 @@ use crate::chrome::{Ctx, glyph};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::ui::{Hit, Scroller, Side, Ui};
 use crate::workspace::Workspace;
+use mdshared_app::job::Job;
+use mdshared_app::library::order::{self, Order, Sort};
 use mdshared_app::library::put::{self, PutError};
+use mdshared_app::library::times::Times;
 use mdshared_app::library::tree::{self, Kind, Row};
 use mdshared_app::library::{self, Library};
 use mdshared_ui::anim::Animator;
+use mdshared_ui::dnd;
 use mdshared_ui::pane::{
     HEAD, HEAD_ACTION, ROW, ROW_H, Switch, draw_head, draw_head_switches, draw_row_fill,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Said when a note's file is not where the library says.
 pub const MISSING: &str = "That note is not where the library says it is.";
@@ -60,6 +67,96 @@ pub fn not_added(file: &Path, why: &PutError) -> String {
         ),
         other => format!("The library file could not be written: {other}"),
     }
+}
+
+/// Why the reader's choice of sort could not be kept in `library.ini` (the folder may not be
+/// writable). The choice shows in this window all the same.
+pub fn sort_not_kept(dir: &Path, why: &std::io::Error) -> String {
+    format!(
+        "The sort could not be kept in {}: {why}",
+        dir.join(order::FILE).display()
+    )
+}
+
+/// A library file's name, for the words that say why a move wrote nothing.
+fn name_of(file: &Path) -> String {
+    file.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.display().to_string())
+}
+
+/// A library file's text as its writers take it: decoded, and whether it began with a UTF-8
+/// byte order mark (kept for the write). A file that is not UTF-8 text (another code page, or
+/// UTF-16) is refused, as adding a note refuses it: written back it would change every letter
+/// outside ASCII.
+fn library_text(file: &Path) -> Result<(String, bool), String> {
+    let bytes = std::fs::read(file).map_err(|e| write_failed(file, &e))?;
+    let utf16 = mdshared_app::files::utf16_marked(&bytes);
+    let (text, invalid) = mdshared_app::files::decode(&bytes);
+    if utf16 || invalid {
+        return Err(not_text(file));
+    }
+    Ok((text.into_owned(), bytes.starts_with(&[0xEF, 0xBB, 0xBF])))
+}
+
+/// Writes a library file's new text, with the byte order mark it had, through
+/// `files::replace`: a temporary name of its own beside the file, the file's permissions kept,
+/// and nothing left behind when it fails.
+fn write_library_text(file: &Path, text: &str, bom: bool) -> Result<(), String> {
+    let mut bytes = Vec::with_capacity(text.len() + 3);
+    if bom {
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    mdshared_app::files::replace(file, &bytes).map_err(|e| write_failed(file, &e))
+}
+
+/// Whether `line` of a library file's text is the note naming `path`.
+fn note_at(text: &str, dir: &Path, line: usize, path: &Path) -> bool {
+    library::parse(text, dir)
+        .entries
+        .iter()
+        .any(|e| e.line == line && mdshared_app::paths::same_path(&e.path, path))
+}
+
+fn not_text(file: &Path) -> String {
+    format!(
+        "{} is not UTF-8 text, so nothing was written. Save it as UTF-8 in mdedit first.",
+        name_of(file)
+    )
+}
+
+fn write_failed(file: &Path, why: &std::io::Error) -> String {
+    format!(
+        "The library file {} could not be written: {why}",
+        name_of(file)
+    )
+}
+
+fn changed_under_you(file: &Path) -> String {
+    format!(
+        "{} changed on disk just then (mdedit may have saved it), so nothing was moved. \
+         Read the library again (Refresh) and drag it once more.",
+        name_of(file)
+    )
+}
+
+fn read_back(file: &Path) -> String {
+    format!(
+        "{} would not read back as its notes, so nothing was written.",
+        name_of(file)
+    )
+}
+
+/// The new place was written and the old line had changed: the note is listed in both groups,
+/// which the reader can mend now that the pane shows it.
+fn listed_twice(to: &Path, from: &Path) -> String {
+    format!(
+        "The note is in {} and in {} now: its line there had changed just then. \
+         Read the library again (Refresh) and put it right.",
+        name_of(to),
+        name_of(from)
+    )
 }
 /// A pane narrower than this leaves the notes' folders out: the titles need the room.
 const FOLDER_MIN_PANE: f32 = 210.0;
@@ -124,13 +221,59 @@ pub struct Pending {
     pub group: String,
 }
 
+/// What a press holds in the Manual sort: a note (the row it was taken on, its file as the
+/// library lists it, its line in its group's file, that file) or a group header (the row and
+/// the group's file). The toolkit's `dnd::Drag` carries it; [`Notes::apply_drop`] writes the
+/// drop where it lands.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum Held {
+    Note {
+        row: usize,
+        path: PathBuf,
+        line: usize,
+        file: PathBuf,
+    },
+    Group {
+        row: usize,
+        file: PathBuf,
+    },
+}
+
+impl Held {
+    /// The row the press was taken on.
+    pub fn row(&self) -> usize {
+        match self {
+            Held::Note { row, .. } | Held::Group { row, .. } => *row,
+        }
+    }
+}
+
 pub struct Notes {
     pub dir: Option<PathBuf>,
     /// The library folder was there when last looked at: the head offers the face.
     pub available: bool,
     /// The face shown in the Files pane.
     pub on: bool,
+    /// The library as read: the one files are added to and the groups are named by.
     library: Option<Library>,
+    /// The library in the sort chosen for it ([`order::arranged`]): the one the rows and the
+    /// palette list.
+    arranged: Option<Library>,
+    /// The sort and the groups' order of this library, from `library.ini` in its folder.
+    order: Order,
+    /// When each note's file changed, was made and was last opened, taken with the library
+    /// ([`Times::read`]): what the time sorts go by, and the age at a row's end. The read
+    /// looks at every note's file, so it runs on a thread of its own ([`Self::start_times`])
+    /// when the window can be woken; until it lands the rows keep the times known before (the
+    /// first read: none, every sort stable on the written order).
+    times: Times,
+    /// The times being read on their thread (`job::Job`, one at a time: a newer read cancels
+    /// an older, and only this job's result is ever taken). The work answers `None` when it
+    /// was cut short.
+    times_job: Option<Job<Option<(PathBuf, Times)>>>,
+    /// The window's wake, set once its loop runs: without one (a `--shot` render, a test)
+    /// the times are read in line, where the read always was.
+    times_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     pub rows: Vec<Row>,
     folded: HashSet<String>,
     pub pending: Option<Pending>,
@@ -155,6 +298,11 @@ impl Notes {
             available,
             on: false,
             library: None,
+            arranged: None,
+            order: Order::default(),
+            times: Times::default(),
+            times_job: None,
+            times_wake: None,
             rows: Vec::new(),
             folded: HashSet::new(),
             pending: None,
@@ -173,6 +321,12 @@ impl Notes {
         self.dir = found.dir;
         self.available = found.available;
         self.library = None;
+        self.arranged = None;
+        self.order = Order::default();
+        self.times = Times::default();
+        if let Some(job) = self.times_job.take() {
+            job.cancel();
+        }
         self.keys = None;
         self.rows.clear();
         self.stamp += 1;
@@ -195,14 +349,108 @@ impl Notes {
         }
     }
 
-    /// Reads the library again.
+    /// Reads the library again: the library and the sort and the groups' order of it
+    /// (`library.ini`), together, wherever the library is read (showing the face, Refresh,
+    /// after an add). The notes' times are asked for beside it ([`Self::start_times`]): the
+    /// rows are built from the times known before, and follow the new ones when they land
+    /// ([`Self::take_times`]).
     pub fn load(&mut self) {
         self.available = self.dir.as_deref().is_some_and(Path::is_dir);
         self.library = self.dir.as_deref().map(library::read);
+        self.order = self.dir.as_deref().map(Order::read).unwrap_or_default();
+        self.start_times();
+        self.rearrange();
         self.keys = None;
         // What `tree::empty_state` says, from the look just taken.
         self.no_rows = if self.available { NO_NOTES } else { NO_FOLDER };
         self.rebuild();
+    }
+
+    /// Tells the window how to be woken when the notes' times have been read on their thread.
+    /// Without a wake (a `--shot` render, a test) the read is done in line, where it always
+    /// was, and the face is drawn with its times at once.
+    pub fn set_times_wake(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.times_wake = Some(Arc::new(wake));
+    }
+
+    /// Starts the read of the notes' times on a thread of their own — a look at every listed
+    /// note's file, and the log of opens (42 ms with 312 notes in mdedit): never on the
+    /// window's thread, where the first read of the face is on the launch path. A read still
+    /// running is let go first, and only this newest read's result is ever taken. Without a
+    /// wake, or when no thread can be made, the read is done here.
+    fn start_times(&mut self) {
+        if let Some(job) = self.times_job.take() {
+            job.cancel();
+        }
+        let Some(library) = self.library.clone() else {
+            self.times = Times::default();
+            return;
+        };
+        if library.groups.is_empty() {
+            self.times = Times::default();
+            return;
+        }
+        let Some(wake) = self.times_wake.clone() else {
+            self.times = Times::read(&library);
+            return;
+        };
+        let started = Job::start(
+            move || wake(),
+            move |cancel, _| {
+                if cancel.cancelled() {
+                    return None;
+                }
+                let times = Times::read(&library);
+                (!cancel.cancelled()).then_some((library.dir.clone(), times))
+            },
+        );
+        match started {
+            Ok(job) => self.times_job = Some(job),
+            // No thread to be had: the read is worth the wait it takes here.
+            Err(_) => {
+                if let Some(library) = self.library.as_ref() {
+                    self.times = Times::read(library);
+                }
+            }
+        }
+    }
+
+    /// Takes the notes' times read on their thread, once they are there (the window's wake).
+    /// True when a result was taken and applied: the rows follow the new times and the ages
+    /// at their ends are the new times'. A wake from a read that a newer one let go answers
+    /// false, and so does one while the read still runs.
+    pub fn take_times(&mut self) -> bool {
+        let Some(job) = self.times_job.as_ref() else {
+            return false;
+        };
+        let read = job.take();
+        if read.is_none() && job.running() {
+            return false;
+        }
+        self.times_job = None;
+        let Some(Some((dir, times))) = read else {
+            return false;
+        };
+        // The read was of this library: the folder may have changed while it ran.
+        if !self
+            .dir
+            .as_deref()
+            .is_some_and(|d| mdshared_app::paths::same_path(d, &dir))
+        {
+            return false;
+        }
+        self.times = times;
+        self.rearrange();
+        self.rebuild();
+        true
+    }
+
+    /// The library in the sort chosen for it: the one the rows and the palette list.
+    fn rearrange(&mut self) {
+        self.arranged = self
+            .library
+            .as_ref()
+            .map(|l| order::arranged(l, &self.order, &self.times));
     }
 
     /// Resolves the library's notes for the palette, once per read of the library: one look at
@@ -232,7 +480,7 @@ impl Notes {
 
     fn rebuild(&mut self) {
         self.rows = self
-            .library
+            .arranged
             .as_ref()
             .map(|l| tree::rows(l, &self.folded))
             .unwrap_or_default();
@@ -257,9 +505,236 @@ impl Notes {
         self.folded.contains(key)
     }
 
-    /// The library as last read.
+    /// The library as last read: the one files are added to, and the one files are named by.
     pub fn library(&self) -> Option<&Library> {
         self.library.as_ref()
+    }
+
+    /// The library in the sort chosen for it: the one the rows list and the palette does.
+    pub fn shown(&self) -> Option<&Library> {
+        self.arranged.as_ref()
+    }
+
+    /// The sort chosen for this library.
+    pub fn sort(&self) -> Sort {
+        self.order.sort
+    }
+
+    /// How long ago the note at `path` last changed, as a row's right end shows it ("2 h"),
+    /// from the times taken with the library: `None` when they do not know it (the file is
+    /// gone, or was not listed at the read). The disk is not read.
+    pub fn age(&self, path: &Path, now: std::time::SystemTime) -> Option<String> {
+        self.times.age(path, now)
+    }
+
+    /// mdview wrote the note at `path` (a task box ticked): its times look at the file again,
+    /// so the age at its row's end is what the file is now.
+    pub fn saved(&mut self, path: &Path) {
+        self.times.refresh(path);
+        self.stamp += 1;
+    }
+
+    /// A tab opened the note at `path`, at `when`: the times know it now, so the "Last
+    /// opened" sort shows it at once. The log in the library's folder is written on a worker
+    /// by the caller (`times::record_open`: it fsyncs, 4 to 5 ms).
+    pub fn opened(&mut self, path: &Path, when: std::time::SystemTime) {
+        self.times.opened(path, when);
+        self.stamp += 1;
+    }
+
+    /// Whether a press on row `i` can become a drag: a note or a group header, in the Manual
+    /// sort only. A section is the owner's structure and stands as written; in every other
+    /// sort nothing is dragged.
+    pub fn can_drag(&self, i: usize) -> bool {
+        self.order.sort == Sort::Manual
+            && matches!(
+                self.rows.get(i).map(|r| &r.kind),
+                Some(Kind::Note { .. } | Kind::Group)
+            )
+    }
+
+    /// What a press on row `i` holds, when it can be dragged.
+    pub fn held(&self, i: usize) -> Option<Held> {
+        let row = self.rows.get(i)?;
+        match &row.kind {
+            Kind::Note { path, line, .. } => {
+                let file = self.group_file_of(i)?;
+                Some(Held::Note {
+                    row: i,
+                    path: path.clone(),
+                    line: *line,
+                    file,
+                })
+            }
+            Kind::Group => {
+                // The group row is remembered by its file (`tree::key_of` keeps the path).
+                Some(Held::Group {
+                    row: i,
+                    file: PathBuf::from(&row.key),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The file of the nearest group row at or above row `i`: the group a note belongs to.
+    fn group_file_of(&self, i: usize) -> Option<PathBuf> {
+        self.rows[..=i]
+            .iter()
+            .rev()
+            .find(|r| r.kind == Kind::Group)
+            .map(|r| PathBuf::from(&r.key))
+    }
+
+    /// Applies the drop of `held` at `at` (the place the pointer left it at, a row boundary):
+    /// the toolkit's writers rewrite the group files (nothing else in them moves a byte, and
+    /// the notes themselves are never written), the group's place goes into `library.ini`, and
+    /// the library is read again so the rows are the new order. `Err` says why in the viewer's
+    /// words; a drop where the row already stands writes nothing and is `Ok`.
+    pub fn apply_drop(&mut self, held: &Held, at: usize) -> Result<(), String> {
+        let Some(library) = self.library.clone() else {
+            return Ok(());
+        };
+        match held {
+            Held::Group { file, .. } => self.move_group(&library, file, at),
+            Held::Note { .. } => self.move_note(&library, held, at),
+        }
+    }
+
+    /// The held group into the place between the rows: above the next group at or after `at`
+    /// (`tree::group_drop`; the end when there is none), through `Order::move_group` and
+    /// `Order::write`.
+    fn move_group(&mut self, library: &Library, file: &Path, at: usize) -> Result<(), String> {
+        let before = tree::group_drop(&self.rows, at)
+            .and_then(|i| self.rows.get(i))
+            .map(|r| PathBuf::from(&r.key));
+        let mut order = self.order.clone();
+        if !order.move_group(library, file, before.as_deref()) {
+            return Ok(());
+        }
+        let Some(dir) = self.dir.clone() else {
+            return Ok(());
+        };
+        order.write(&dir).map_err(|e| sort_not_kept(&dir, &e))?;
+        self.load();
+        Ok(())
+    }
+
+    /// The held note into the place between the rows (`tree::note_drop` gives the group, the
+    /// section and the note it goes above). In its own file that is one write; into another,
+    /// the new place first and the old line second, so that whatever goes wrong the note is
+    /// listed somewhere.
+    fn move_note(&mut self, library: &Library, held: &Held, at: usize) -> Result<(), String> {
+        let Held::Note {
+            path, line, file, ..
+        } = held
+        else {
+            return Ok(());
+        };
+        // Above the first group there is nowhere to drop.
+        let Some(drop) = tree::note_drop(&self.rows, at) else {
+            return Ok(());
+        };
+        // The group it goes into: the group row the drop names, remembered by its file.
+        let Some(group_row) = self.rows.get(drop.group) else {
+            return Ok(());
+        };
+        let to_file = PathBuf::from(&group_row.key);
+        let dir = library.dir.clone();
+        // The note as the library lists it: its title, and its path as a link is written.
+        let Some((title, listed)) = library
+            .entries()
+            .find(|(_, e)| tree::same_note(&e.path, path))
+            .map(|(_, e)| (e.title.clone(), e.path.clone()))
+        else {
+            return Ok(());
+        };
+        if mdshared_app::paths::same_path(&to_file, file) {
+            let (text, bom) = library_text(file)?;
+            // The line is checked where it stands, in the text just read.
+            if !note_at(&text, &dir, *line, path) {
+                return Err(changed_under_you(file));
+            }
+            let new = match drop.before {
+                Some(before) => order::move_note_before(&text, *line, before),
+                // The group's own notes end before the first section heading.
+                None if drop.section.is_empty() => library::move_note_in_group(&text, *line),
+                None => library::move_note(&text, *line, &drop.section),
+            };
+            let Some(new) = new else {
+                // Already where it was dropped (before itself, or at a section's end).
+                return Ok(());
+            };
+            let was = library::parse(&text, &dir);
+            let now = library::parse(&new, &dir);
+            if now.entries.len() != was.entries.len()
+                || !now.entries.iter().any(|e| tree::same_note(&e.path, path))
+            {
+                return Err(read_back(file));
+            }
+            write_library_text(file, &new, bom)?;
+            self.load();
+            Ok(())
+        } else {
+            // The new place first, then the old line goes, so that whatever
+            // goes wrong the note is listed somewhere.
+            let link = tree::link_path(&dir, &listed);
+            let (to_text, to_bom) = library_text(&to_file)?;
+            let added = match drop.before {
+                Some(before) => order::add_note_before(&to_text, before, &title, &link),
+                None => Some(library::add_note_in_group(
+                    &to_text,
+                    &drop.section,
+                    &title,
+                    &link,
+                )),
+            };
+            let Some(added) = added else {
+                return Err(read_back(&to_file));
+            };
+            let was = library::parse(&to_text, &dir);
+            let now = library::parse(&added, &dir);
+            if now.entries.len() != was.entries.len() + 1
+                || !now.entries.iter().any(|e| tree::same_note(&e.path, path))
+            {
+                return Err(read_back(&to_file));
+            }
+            write_library_text(&to_file, &added, to_bom)?;
+            // The old file, checked again where it stands now.
+            let (from_text, from_bom) = library_text(file)?;
+            if !note_at(&from_text, &dir, *line, path) {
+                self.load();
+                return Err(listed_twice(&to_file, file));
+            }
+            let Some(removed) = library::remove_note(&from_text, *line) else {
+                self.load();
+                return Err(listed_twice(&to_file, file));
+            };
+            let was = library::parse(&from_text, &dir);
+            let now = library::parse(&removed, &dir);
+            if now.entries.len() + 1 != was.entries.len() {
+                return Err(read_back(file));
+            }
+            write_library_text(file, &removed, from_bom)?;
+            self.load();
+            Ok(())
+        }
+    }
+
+    /// The reader picked `sort` for this library: it is set and written to `library.ini` in the
+    /// library's folder, and the rows are built again. `Err` says why it could not be kept (the
+    /// choice still shows in this window; the next read of the library takes the file again).
+    pub fn choose_sort(&mut self, sort: Sort) -> Result<(), String> {
+        if self.order.sort == sort {
+            return Ok(());
+        }
+        self.order.sort = sort;
+        if let Some(dir) = self.dir.as_deref() {
+            self.order.write(dir).map_err(|e| sort_not_kept(dir, &e))?;
+        }
+        self.rearrange();
+        self.rebuild();
+        Ok(())
     }
 
     /// The groups an added file can go in, by name and file; empty when the library has none
@@ -354,10 +829,33 @@ fn elide_left(p: &mut Painter, size: f32, text: &str, room: f32) -> String {
     String::new()
 }
 
-/// The folder shown at the right of a note's row, and the room it takes with its gap.
-fn row_folder(p: &mut Painter, row: &Row, face: Face, pane: f32, room: f32) -> (String, f32) {
+/// The text at a row's right end, and the room it takes with its gap. For a note, how long ago
+/// its file changed, greyed ("2 h"; mdview shows no group name per row, so the age takes the
+/// note's right end, D-307) — and where there is no age (the note's file is gone) the folder it
+/// is in, as before. For a group or a section, its home folder, as before. A pane narrower than
+/// [`FOLDER_MIN_PANE`], or one where the title needs the room, leaves the text out.
+fn row_side_text(
+    p: &mut Painter,
+    row: &Row,
+    face: Face,
+    pane: f32,
+    room: f32,
+    notes: &Notes,
+    now: std::time::SystemTime,
+) -> (String, f32) {
     if pane < FOLDER_MIN_PANE {
         return (String::new(), 0.0);
+    }
+    if let Kind::Note { path, .. } = &row.kind
+        && let Some(age) = notes.age(path, now)
+    {
+        let title = p.measure(face, 12.5, &row.label);
+        let spare = (room - title - FOLDER_GAP).max(room * 0.3 - FOLDER_GAP);
+        if spare < 24.0 {
+            return (String::new(), 0.0);
+        }
+        let w = p.measure(Face::Ui, 11.5, &age);
+        return (age, w);
     }
     let folder = match &row.kind {
         Kind::Note { path, .. } => tree::folder_of(path),
@@ -384,6 +882,15 @@ fn row_folder(p: &mut Painter, row: &Row, face: Face, pane: f32, room: f32) -> (
 pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Rect) {
     let pal = *c.pal;
     draw_head_row(c, ui, r, "NOTES");
+    // The sort button, left of Refresh, while the library folder is there to be sorted.
+    if ui.notes.on && ui.notes.available {
+        let b = Rect::new(r.right() - 2.0 * HEAD_ACTION, r.y + 6.0, 28.0, 28.0);
+        if let Some(fill) = c.fill_for(Hit::NotesSort, false, false) {
+            c.p.rbox(b, 5.0, fill);
+        }
+        c.p.icon(glyph::SORT, 14.0, b.cx(), b.cy(), pal.muted);
+        c.hit(Hit::NotesSort, b);
+    }
     let b = Rect::new(r.right() - HEAD_ACTION, r.y + 6.0, 28.0, 28.0);
     if let Some(fill) = c.fill_for(Hit::NotesRefresh, false, false) {
         c.p.rbox(b, 5.0, fill);
@@ -392,7 +899,7 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
     c.hit(Hit::NotesRefresh, b);
 
     let mut area = Rect::new(r.x, r.y + HEAD, r.w, (r.h - HEAD).max(0.0));
-    let omitted = ui.notes.library().and_then(|l| {
+    let omitted = ui.notes.shown().and_then(|l| {
         let shown = ui
             .notes
             .rows
@@ -424,6 +931,9 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
     }
     let active = ws.active_tab().map(|t| t.path().to_path_buf());
     let quiet = mix(pal.text, pal.muted, 0.35);
+    // The ages at the rows' ends are one "now" for the frame, asked of the times taken with the
+    // library: the disk is read once per read of the library, never per frame.
+    let now = std::time::SystemTime::now();
     let old = c.p.clip(area);
     let first = (scroll / ROW).floor() as usize;
     for (i, row) in ui.notes.rows.iter().enumerate().skip(first) {
@@ -493,12 +1003,61 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
         c.hit(hit, rr);
         let right = rr.right() - 12.0;
         let mut max = (right - x).max(0.0);
-        let (shown, w) = row_folder(c.p, row, face, r.w, max);
+        let (shown, w) = row_side_text(c.p, row, face, r.w, max, &ui.notes, now);
         if w > 0.0 {
             c.p.text_right(Face::Ui, 11.5, right, cy, &shown, pal.faint);
             max = (max - w - FOLDER_GAP).max(0.0);
         }
         c.p.text(face, 12.5, x, cy, &row.label, color, max);
+    }
+    // The manual drag: the line where the drop would land, and the held row following the
+    // pointer — faded over a place, fainter away from every one (the toolkit's model keeps
+    // both). Both stay inside the pane, where the drop can land.
+    let (image, place) = (ui.notes_drag.image(), ui.notes_drag.target().copied());
+    if let (Some(image), Some(place)) = (image, place) {
+        let at = place.index().min(ui.notes.rows.len());
+        let y = area.y + at as f32 * ROW - scroll;
+        c.p.fill(
+            Rect::new(
+                r.x + 6.0,
+                y - dnd::place::LINE / 2.0,
+                r.w - 12.0,
+                dnd::place::LINE,
+            ),
+            pal.accent,
+        );
+        let row = ui
+            .notes_drag
+            .source()
+            .and_then(|held| ui.notes.rows.get(held.row()));
+        if let Some(row) = row {
+            let under = dnd::begin_image(c.p, &image);
+            draw_row_fill(c.p, &pal, image.rect, false, false, false);
+            let cy = image.rect.cy();
+            let ix = image.rect.x + 8.0 + (row.depth as f32 + 1.0) * 14.0;
+            let right = (image.rect.right() - ix - 35.0).max(0.0);
+            match &row.kind {
+                Kind::Group => {
+                    c.p.icon(glyph::BOOKMARK, 13.0, ix + 9.0, cy, pal.folder);
+                    c.p.text(
+                        Face::Semibold,
+                        12.5,
+                        ix + 23.0,
+                        cy,
+                        &row.label,
+                        pal.text,
+                        right,
+                    );
+                }
+                Kind::Note { missing, .. } => {
+                    let icon = if *missing { glyph::WARN } else { glyph::DOC };
+                    c.p.icon(icon, 13.0, ix + 9.0, cy, pal.muted);
+                    c.p.text(Face::Ui, 12.5, ix + 23.0, cy, &row.label, quiet, right);
+                }
+                _ => {}
+            }
+            dnd::end_image(c.p, &under, &image);
+        }
     }
     c.p.restore(old);
     let thumb_hit = Hit::ScrollBar(Scroller::Pane(Side::Files));
@@ -656,5 +1215,226 @@ mod tests {
         n.put(&file, &note).unwrap();
         assert!(lib.join("notes.md").is_file());
         assert!(n.rows.iter().any(|r| r.label == "Plan"));
+    }
+
+    /// A library whose file names sort apart from the groups' names, so the manual and name
+    /// orders differ: `aaa.md` is named Zeta, `zzz.md` Alpha group.
+    fn two_groups(lib: &Path) {
+        std::fs::write(
+            lib.join("aaa.md"),
+            "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            lib.join("zzz.md"),
+            "# Alpha group\n\n- [Mu note](<m/Mu.md>)\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(lib.join("a")).unwrap();
+        std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+        std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+        std::fs::create_dir_all(lib.join("m")).unwrap();
+        std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+    }
+
+    /// The sort is the library's own, kept in `library.ini` beside its group files: read with
+    /// the library, and a choice is written there (so mdedit and the next read see it).
+    #[test]
+    fn the_sort_is_read_from_library_ini_and_a_choice_keeps_it_there() {
+        let s = scratch("sort-ini");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        two_groups(&lib);
+        // No file yet: the manual sort, as every library read before this had.
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        assert_eq!(n.sort(), Sort::Manual);
+        // A sort written by mdedit (or another mdview) is taken.
+        std::fs::write(lib.join("library.ini"), "[library]\nsort=name\n").unwrap();
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        assert_eq!(n.sort(), Sort::Name);
+        // The reader picks another: it is written where the library keeps it.
+        n.choose_sort(Sort::Changed).unwrap();
+        let ini = std::fs::read_to_string(lib.join("library.ini")).unwrap();
+        assert!(ini.contains("sort=changed"), "{ini}");
+        assert_eq!(n.sort(), Sort::Changed);
+    }
+
+    /// The rows follow the sort chosen: by the groups' and notes' names, or as written. A time
+    /// sort with no times keeps the written order (every sort is stable on it).
+    #[test]
+    fn the_rows_follow_the_sort_chosen() {
+        let s = scratch("sort-rows");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        two_groups(&lib);
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        fn labels(n: &Notes) -> Vec<&str> {
+            n.rows.iter().map(|r| r.label.as_str()).collect()
+        }
+        // Manual: the files in name order, the notes as written.
+        assert_eq!(
+            labels(&n),
+            ["Zeta", "Beta note", "Alpha note", "Alpha group", "Mu note"]
+        );
+        // Name: the groups by name, the notes by title.
+        n.choose_sort(Sort::Name).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Alpha group", "Mu note", "Zeta", "Alpha note", "Beta note"]
+        );
+        // A time sort with no times (the files were never looked at here): nothing moves.
+        n.choose_sort(Sort::Opened).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Zeta", "Beta note", "Alpha note", "Alpha group", "Mu note"]
+        );
+        // Back to the written order.
+        n.choose_sort(Sort::Manual).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Zeta", "Beta note", "Alpha note", "Alpha group", "Mu note"]
+        );
+    }
+
+    /// The age at a note's row's end is how long ago its file changed; a note whose file is
+    /// gone has none. mdview shows no group name per row (the note's folder is there instead),
+    /// so the age takes the row's right end, and the folder returns where there is no age.
+    #[test]
+    fn an_age_is_what_the_file_was_at_the_read_and_a_saved_note_is_looked_at_again() {
+        let s = scratch("age");
+        let lib = s.join("library");
+        library_at(&lib);
+        let budget = lib.join("Personal/Budget.md");
+        let now = std::time::SystemTime::now();
+        // Budget was written 40 days ago: "1 mo" at the row's end.
+        let older = now - std::time::Duration::from_secs(40 * 24 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&budget)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(older))
+            .unwrap();
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        assert_eq!(n.age(&budget, now), Some("1 mo".to_string()));
+        assert_eq!(n.age(&lib.join("Personal/Gone.md"), now), None);
+        // mdview writes the note (a task box ticked): the age is what the file is now.
+        std::fs::File::options()
+            .write(true)
+            .open(&budget)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(now))
+            .unwrap();
+        n.saved(&budget);
+        assert_eq!(n.age(&budget, now), Some("now".to_string()));
+        // A file mdview never wrote is left alone by `saved`.
+        n.saved(&lib.join("Personal/Gone.md"));
+        assert_eq!(n.age(&lib.join("Personal/Gone.md"), now), None);
+    }
+
+    /// The times that arrive under a held row are one thing; here, the read that a newer read
+    /// let go never applies, whatever its wake says: only the newest read's result is ever
+    /// taken, so the times are the newest read's.
+    #[test]
+    fn an_older_read_of_the_times_is_never_applied_after_a_newer() {
+        use std::sync::mpsc::channel;
+        let s = scratch("times-stale");
+        let lib = s.join("library");
+        library_at(&lib);
+        let budget = lib.join("Personal/Budget.md");
+        let (tx, rx) = channel();
+        let mut n = Notes::new(Some(lib.clone()));
+        n.set_times_wake(move || _ = tx.send(()));
+        let now = std::time::SystemTime::now();
+        n.show(true);
+        // The first read has its result by now (two notes are read in a moment); it is left
+        // untaken. Budget made forty days ago, and a newer read asked for.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::fs::File::options()
+            .write(true)
+            .open(&budget)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(now - std::time::Duration::from_secs(40 * 24 * 3600)),
+            )
+            .unwrap();
+        n.load();
+        // The older read's wake and the newer one arrive in some order: whichever it is, what
+        // is applied is the newer read's times.
+        let mut applied = false;
+        for _ in 0..3 {
+            if rx.recv_timeout(std::time::Duration::from_secs(10)).is_err() {
+                break;
+            }
+            applied |= n.take_times();
+            if applied {
+                break;
+            }
+        }
+        assert!(applied, "the newer read landed");
+        assert_eq!(
+            n.age(&budget, now),
+            Some("1 mo".to_string()),
+            "not the older read's times"
+        );
+    }
+
+    /// The time sorts go by the times taken with the library: the notes and the groups newest
+    /// first, and what has no such time after what has.
+    #[test]
+    fn the_time_sorts_go_by_the_times_taken_with_the_library() {
+        let s = scratch("sort-times");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(
+            lib.join("aaa.md"),
+            "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+        )
+        .unwrap();
+        std::fs::write(lib.join("zzz.md"), "# Kappa\n\n- [Mu note](<m/Mu.md>)\n").unwrap();
+        std::fs::create_dir_all(lib.join("a")).unwrap();
+        std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+        std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+        std::fs::create_dir_all(lib.join("m")).unwrap();
+        std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+        // Alpha changed a day ago, Beta an hour ago, Mu just now: in Last changed, Kappa's
+        // group first (its note is the newest of any group), then Beta, then Alpha last.
+        let now = std::time::SystemTime::now();
+        let set = |path: &Path, ago: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(
+                    std::fs::FileTimes::new()
+                        .set_modified(now - std::time::Duration::from_secs(ago)),
+                )
+                .unwrap();
+        };
+        set(&lib.join("a/Alpha.md"), 24 * 3600);
+        set(&lib.join("a/Beta.md"), 3600);
+        set(&lib.join("m/Mu.md"), 60);
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        fn labels(n: &Notes) -> Vec<&str> {
+            n.rows.iter().map(|r| r.label.as_str()).collect()
+        }
+        n.choose_sort(Sort::Changed).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Kappa", "Mu note", "Zeta", "Beta note", "Alpha note"]
+        );
+        // A note whose file is gone has no time: after the ones that have one.
+        std::fs::remove_file(lib.join("m/Mu.md")).unwrap();
+        n.load();
+        n.choose_sort(Sort::Changed).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Zeta", "Beta note", "Alpha note", "Kappa", "Mu note"]
+        );
     }
 }

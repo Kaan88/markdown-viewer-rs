@@ -4,7 +4,10 @@
 use super::*;
 use crate::menu::{Item, Menu};
 use crate::notes::{MISSING, Pending};
-use crate::ui::{Act, DialogKind, Popup, PopupKind};
+use crate::ui::{Act, DialogKind, Hit, Popup, PopupKind};
+use mdshared_app::library::order::Sort;
+use mdshared_app::library::tree;
+use std::time::SystemTime;
 
 impl App {
     /// Looks for the notes library on a helper thread: mdedit's settings file is read and the
@@ -74,6 +77,65 @@ impl App {
     /// The Refresh button: the library is read again.
     pub(super) fn notes_refresh(&mut self) {
         self.ui.notes.load();
+    }
+
+    /// A tab opened `path`: when the library lists it, its open goes in the log of the
+    /// library's folder (`opened.ini`, shared with mdedit) and the times know it at once, so
+    /// the "Last opened" sort shows it. The log is written on a worker: it reads, writes and
+    /// fsyncs (4 to 5 ms), and an open needs none of that on the window's thread. A file the
+    /// library does not list writes nothing, so the log holds only notes.
+    pub(super) fn note_opened(&mut self, path: &Path) {
+        let Some(library) = self.ui.notes.library().cloned() else {
+            return;
+        };
+        let Some((_, entry)) = tree::listing(&library, path) else {
+            return;
+        };
+        let (dir, note) = (library.dir.clone(), entry.path.clone());
+        let now = SystemTime::now();
+        std::thread::spawn(move || {
+            let _ = mdshared_app::library::times::record_open(&dir, &note, now);
+        });
+        self.ui.notes.opened(&entry.path, now);
+    }
+
+    /// The sort button in the Notes face's head: the menu of sorts under it, a tick on the one
+    /// the library is in (`Sort::ALL` by its label; the words are the toolkit's, and mdview's
+    /// only language is English).
+    pub(super) fn notes_sort_menu(&mut self) {
+        let Some(b) = self.hit_rect(Hit::NotesSort) else {
+            return;
+        };
+        let sort = self.ui.notes.sort();
+        let items: Vec<Item<Act>> = Sort::ALL
+            .iter()
+            .map(|&s| Item::new(Act::NotesSort(s), s.label()).checked(s == sort))
+            .collect();
+        let menu = Menu::new(items, b.right(), b.bottom() + 4.0, true);
+        self.show_popup(Popup::new(PopupKind::NotesSort, menu));
+        self.ui.tips.hide();
+    }
+
+    /// A sort was picked: it is kept in the library's `library.ini` and the rows are built
+    /// again in it.
+    pub(super) fn notes_choose_sort(&mut self, sort: Sort) {
+        if let Err(why) = self.ui.notes.choose_sort(sort) {
+            self.ws.set_status(&why);
+        }
+    }
+
+    /// The drop of the held note or group between the pane's rows: the group files are
+    /// rewritten through the toolkit's writers, `library.ini` gets the group's place, and a
+    /// refusal (a file that is not UTF-8 text, one that changed under the pane) is said in the
+    /// status strip.
+    pub(super) fn notes_apply_drop(
+        &mut self,
+        held: crate::notes::Held,
+        place: mdshared_ui::dnd::Place,
+    ) {
+        if let Err(why) = self.ui.notes.apply_drop(&held, place.index()) {
+            self.ws.set_status(&why);
+        }
     }
 
     /// "Add this file to the notes library…" for the tab at `index`.
@@ -194,5 +256,38 @@ impl App {
             self.ui.mouse = (r.x + 30.0, r.bottom() + 6.0);
         }
         self.library_add_for_shot();
+    }
+
+    /// For a shot: the menu of sorts under the head's button.
+    pub(super) fn notes_sort_for_shot(&mut self) {
+        if let Some(r) = self.hit_rect(Hit::NotesSort) {
+            self.ui.mouse = (r.cx(), r.cy());
+        }
+        self.notes_sort_menu();
+    }
+
+    /// For a shot: the row of `title` held between the pane's rows (Manual sort), lifted one
+    /// row with the pointer in the row above's top half, and there it stays: the drop line and
+    /// the held row's ghost are what the shot shows.
+    pub(super) fn notes_drag_for_shot(&mut self, title: &str) {
+        let Some(i) = self
+            .ui
+            .notes
+            .rows
+            .iter()
+            .position(|r| r.label == title)
+            .filter(|&i| self.ui.notes.can_drag(i))
+        else {
+            eprintln!("mdview: no note {title} to hold in the Manual sort");
+            return;
+        };
+        let Some(from) = self.hit_rect(Hit::NotesRow(i)) else {
+            return;
+        };
+        // The press on the row, then the pointer one row up, in its top half: a place before
+        // the row above (the pitch is 30 px, its top half 15, the threshold 4).
+        self.ui.mouse = (from.cx(), from.cy());
+        self.left_press();
+        self.pointer_moved(from.cx(), from.cy() - 44.0);
     }
 }

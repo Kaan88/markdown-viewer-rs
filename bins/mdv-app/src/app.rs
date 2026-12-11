@@ -153,6 +153,10 @@ pub enum Wake {
     Export(export::Progress),
     /// The helper thread found where the notes library is, as the window started.
     Library(crate::notes::Found),
+    /// The notes library's times were read on their thread (`notes.rs`).
+    LibraryTimes,
+    /// The workspace opened a tab of, or wrote, a file the notes library lists.
+    Note(crate::workspace::NoteEvent),
     /// A file was read and parsed on its worker (`workspace/load.rs`).
     Loaded,
 }
@@ -836,6 +840,17 @@ impl App {
                         ..
                     }) | Some(Drag::Bar(Scroller::Pane(Side::Files)))
                 );
+                // The held row of the Notes face and where it would land: the pane follows the
+                // pointer while a drag is on (the ghost and the drop line).
+                let notes_drag = ui.notes_drag.is_dragging().then(|| {
+                    sig((
+                        ui.notes_drag.source(),
+                        ui.notes_drag.target(),
+                        ui.notes_drag
+                            .pointer()
+                            .map(|p| (p.0.to_bits(), p.1.to_bits())),
+                    ))
+                });
                 sig((
                     common,
                     ui.tree.root(),
@@ -845,6 +860,7 @@ impl App {
                     active,
                     ui.panes.files_scroll.to_bits(),
                     drag,
+                    notes_drag,
                 ))
             }
             Region::Outline => {
@@ -2754,6 +2770,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
             app.right_press();
         }
         Some(ShotMenu::Library) => app.library_groups_for_shot(),
+        Some(ShotMenu::NotesSort) => app.notes_sort_for_shot(),
         Some(ShotMenu::Find) => {
             if let Some(r) = app.hit_rect(Hit::Find) {
                 app.ui.mouse = (r.x + 60.0, r.cy());
@@ -2805,6 +2822,13 @@ fn shot(mut app: App, path: &Path) -> i32 {
             }
             p.poll_folder();
         }
+    }
+    // A note of the library held between the pane's rows (the Manual sort): the drop line
+    // where it would land and the held row's ghost, with the pointer where it was left.
+    if let Some(title) = app.args.notes_drag.clone() {
+        app.compose();
+        app.notes_drag_for_shot(&title);
+        app.compose();
     }
     // `--field-menu`: the edit menu of the box that has the keys (the palette's, or the list of
     // slides'), opened by Shift+F10 as a person would, on the box as last drawn.
@@ -3354,6 +3378,14 @@ pub fn run() -> i32 {
     let p = proxy.clone();
     app.ws.set_notes_wake(move || {
         let _ = p.send_event(Wake::Notes);
+    });
+    let p = proxy.clone();
+    app.ui.notes.set_times_wake(move || {
+        let _ = p.send_event(Wake::LibraryTimes);
+    });
+    let p = proxy.clone();
+    app.ws.set_note_events(move |event| {
+        let _ = p.send_event(Wake::Note(event));
     });
     let p = proxy.clone();
     app.ws.set_load_wake(move || {
