@@ -264,6 +264,15 @@ impl NoteAction {
     }
 }
 
+/// What the workspace did to a file that the notes library keeps up with. Told to the sink
+/// [`Workspace::set_note_events`] names, on the thread that did it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteEvent {
+    /// The workspace wrote the file (a task box ticked): the library's times look at it
+    /// again, so its age is what the file is now.
+    Saved(PathBuf),
+}
+
 /// Something to bring into view once the tab has a layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Reveal {
@@ -627,6 +636,9 @@ pub struct Workspace {
     /// There is a notes library to add files to: the palette lists "Add this file to the notes
     /// library…" (a build with none lists nothing new).
     library_offered: bool,
+    /// Told when the workspace opens a tab or writes a file, so the window keeps the notes
+    /// library's times right (`NoteEvent`). Called on the thread that did it.
+    note_events: Option<Arc<dyn Fn(NoteEvent) + Send + Sync>>,
     /// A newer version found, being installed, or installed, and whether its bar is closed.
     updates: Updates,
     /// Last time's crash report, offered on a bar until the reader answers it.
@@ -699,6 +711,7 @@ impl Workspace {
             held: Vec::new(),
             pending_task: None,
             library_offered: false,
+            note_events: None,
             updates: Updates::default(),
             crash: None,
             notes: notes::Notes::new(),
@@ -1944,9 +1957,20 @@ impl Workspace {
     pub fn library_offered(&self) -> bool {
         self.library_offered
     }
-
     pub fn set_library_offered(&mut self, on: bool) {
         self.library_offered = on;
+    }
+
+    /// Tells the window when the workspace writes a file, so it can keep the notes library's
+    /// times right. Only a write of the reader's yes reaches it (a task box ticked).
+    pub fn set_note_events(&mut self, sink: impl Fn(NoteEvent) + Send + Sync + 'static) {
+        self.note_events = Some(Arc::new(sink));
+    }
+
+    fn note_event(&self, event: NoteEvent) {
+        if let Some(sink) = self.note_events.as_ref() {
+            sink(event);
+        }
     }
 
     /// Whether the reader already said yes to adding a file to the notes library.
@@ -2019,6 +2043,10 @@ impl Workspace {
         let path = tab.path.clone();
         let details = tab.details.clone();
         let outcome = tasks::toggle_in_file(&path, ordinal, &states);
+        // The library's times go with the file: the age at its row's end is what it is now.
+        if outcome.is_ok() {
+            self.note_event(NoteEvent::Saved(path.clone()));
+        }
         // Read the file again either way: after a failure it is the file that is right.
         self.reload_tab(index, false);
         if outcome.is_ok() {
@@ -5902,6 +5930,42 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
         let boxes = tasks::document_boxes(ws.active_tab().unwrap().doc.as_ref().unwrap());
         assert_eq!(boxes.len(), 3);
+    }
+
+    /// The notes library keeps up with what the workspace writes: a ticked task box tells the
+    /// sink `set_note_events` named, with the file's path, and a refused tick tells nothing.
+    #[test]
+    fn a_ticked_task_box_tells_the_notes_library_the_file_was_written() {
+        let dir = temp_dir("note-saved");
+        let file = write(&dir, "todo.md", "# List\n\n- [ ] one\n");
+        let mut ws = workspace();
+        ws.set_edit_always(true);
+        let (send, told) = std::sync::mpsc::channel();
+        ws.set_note_events(move |e| _ = send.send(e));
+        ws.open(&file).unwrap();
+        assert!(ws.paint(800, 600, 1.0).is_some());
+        let block = (0..800)
+            .step_by(2)
+            .find_map(|x| {
+                (60..160)
+                    .step_by(2)
+                    .find_map(|y| ws.hit(x as f32, y as f32).and_then(|hit| hit.task))
+            })
+            .expect("a task box under some point");
+        assert_eq!(ws.click_task(block), TaskClick::Toggled);
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(10)).unwrap(),
+            NoteEvent::Saved(file.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "# List\n\n- [x] one\n"
+        );
+        // A tick that writes nothing (the file changed behind the page) says nothing.
+        std::fs::write(&file, "- [ ] new\n- [ ] one\n").unwrap();
+        assert_eq!(ws.click_task(block), TaskClick::Failed);
+        assert!(told.recv_timeout(Duration::from_millis(100)).is_err());
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -75,3 +75,17 @@ words would only drift from the toolkit's labels.
 translations beside the rest of its words).
 **From.** The brief of 2026-12-11 ("Words: mdview's own strings, in every language mdview
 has"); `strings` in `bins/mdv-app/src/commands.rs`, which has English only.
+
+## D-004 — 2026-12-11 — The age takes the note row's right end, where the note's folder was
+
+**Decision.** mdview's note rows show the note's folder at the right end, not the group's name
+as mdedit's do, so the age (D-307 in mdedit's numbering) takes that place: the age at the right
+end, greyed, whenever the library's times know the note, and the folder again where there is no
+age (a note whose file is gone). Groups and sections keep their home folder at the right. The
+palette keeps the group and section in a note's hint, as search results do.
+**Why.** One secondary text per row, as mdedit's pane has; the folder of a note that is there
+is told by the tree it sits under, while the age is not told anywhere else.
+**Overturned by.** The owner wanting both (the age beside the folder, or the folder beside the
+age, room allowing), or the pane growing a group name per row.
+**From.** The brief of 2026-12-11, item 3: "if the pane shows no group name per row, put the
+age at the row's right end, greyed; say which".

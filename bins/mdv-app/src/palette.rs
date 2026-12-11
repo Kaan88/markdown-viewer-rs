@@ -301,6 +301,15 @@ impl PaletteState {
         self.targets.get(id as usize)
     }
 
+    /// The notes as listed, title and hint, for the tests.
+    #[cfg(test)]
+    pub fn listed_notes(&self) -> Vec<(String, String)> {
+        self.notes
+            .iter()
+            .map(|n| (n.title.clone(), n.hint.clone()))
+            .collect()
+    }
+
     /// Puts `query` in the box (a row of the `?` list) and lists what it asks for.
     pub fn set_query(&mut self, ws: &Workspace, query: &str) {
         self.palette.set_query(query);

@@ -367,7 +367,7 @@ fn the_palette_lists_the_library_notes_by_title_and_opens_the_one_chosen() {
 }
 
 /// The palette follows the sort the library is in, as the pane's rows do: with the groups'
-/// order in `library.ini` (Work before Personal), its notes come first there too.
+/// order in `library.ini` (Kappa before Zeta), its notes come first there too.
 #[test]
 fn the_palette_lists_the_notes_in_the_order_the_library_is_shown_in() {
     use crate::palette::Target;
@@ -415,6 +415,22 @@ fn the_palette_lists_the_notes_in_the_order_the_library_is_shown_in() {
         at(&beta) < at(&Path::new("a").join("Alpha.md")),
         "{notes:?}"
     );
+}
+
+/// Search results keep the group's name: a note in the palette carries its section in the
+/// hint ("Money"), whatever the pane shows at the row's end.
+#[test]
+fn the_palette_keeps_the_group_name_in_a_notes_hint() {
+    let (_, lib, _) = library("palette-hint", 1);
+    let mut a = app_with(&lib, &[]);
+    a.command(CommandId::CommandPalette);
+    a.compose();
+    let notes = a.ui.palette.as_ref().unwrap().listed_notes();
+    let budget = notes
+        .iter()
+        .find(|(t, _)| t == "Budget")
+        .expect("the library's note is listed");
+    assert_eq!(budget.1, "Money");
 }
 
 #[test]

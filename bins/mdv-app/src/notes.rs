@@ -311,6 +311,20 @@ impl Notes {
         self.order.sort
     }
 
+    /// How long ago the note at `path` last changed, as a row's right end shows it ("2 h"),
+    /// from the times taken with the library: `None` when they do not know it (the file is
+    /// gone, or was not listed at the read). The disk is not read.
+    pub fn age(&self, path: &Path, now: std::time::SystemTime) -> Option<String> {
+        self.times.age(path, now)
+    }
+
+    /// mdview wrote the note at `path` (a task box ticked): its times look at the file again,
+    /// so the age at its row's end is what the file is now.
+    pub fn saved(&mut self, path: &Path) {
+        self.times.refresh(path);
+        self.stamp += 1;
+    }
+
     /// The reader picked `sort` for this library: it is set and written to `library.ini` in the
     /// library's folder, and the rows are built again. `Err` says why it could not be kept (the
     /// choice still shows in this window; the next read of the library takes the file again).
@@ -419,10 +433,33 @@ fn elide_left(p: &mut Painter, size: f32, text: &str, room: f32) -> String {
     String::new()
 }
 
-/// The folder shown at the right of a note's row, and the room it takes with its gap.
-fn row_folder(p: &mut Painter, row: &Row, face: Face, pane: f32, room: f32) -> (String, f32) {
+/// The text at a row's right end, and the room it takes with its gap. For a note, how long ago
+/// its file changed, greyed ("2 h"; mdview shows no group name per row, so the age takes the
+/// note's right end, D-307) — and where there is no age (the note's file is gone) the folder it
+/// is in, as before. For a group or a section, its home folder, as before. A pane narrower than
+/// [`FOLDER_MIN_PANE`], or one where the title needs the room, leaves the text out.
+fn row_side_text(
+    p: &mut Painter,
+    row: &Row,
+    face: Face,
+    pane: f32,
+    room: f32,
+    notes: &Notes,
+    now: std::time::SystemTime,
+) -> (String, f32) {
     if pane < FOLDER_MIN_PANE {
         return (String::new(), 0.0);
+    }
+    if let Kind::Note { path, .. } = &row.kind
+        && let Some(age) = notes.age(path, now)
+    {
+        let title = p.measure(face, 12.5, &row.label);
+        let spare = (room - title - FOLDER_GAP).max(room * 0.3 - FOLDER_GAP);
+        if spare < 24.0 {
+            return (String::new(), 0.0);
+        }
+        let w = p.measure(Face::Ui, 11.5, &age);
+        return (age, w);
     }
     let folder = match &row.kind {
         Kind::Note { path, .. } => tree::folder_of(path),
@@ -498,6 +535,9 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
     }
     let active = ws.active_tab().map(|t| t.path().to_path_buf());
     let quiet = mix(pal.text, pal.muted, 0.35);
+    // The ages at the rows' ends are one "now" for the frame, asked of the times taken with the
+    // library: the disk is read once per read of the library, never per frame.
+    let now = std::time::SystemTime::now();
     let old = c.p.clip(area);
     let first = (scroll / ROW).floor() as usize;
     for (i, row) in ui.notes.rows.iter().enumerate().skip(first) {
@@ -567,7 +607,7 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
         c.hit(hit, rr);
         let right = rr.right() - 12.0;
         let mut max = (right - x).max(0.0);
-        let (shown, w) = row_folder(c.p, row, face, r.w, max);
+        let (shown, w) = row_side_text(c.p, row, face, r.w, max, &ui.notes, now);
         if w > 0.0 {
             c.p.text_right(Face::Ui, 11.5, right, cy, &shown, pal.faint);
             max = (max - w - FOLDER_GAP).max(0.0);
@@ -811,6 +851,97 @@ mod tests {
         assert_eq!(
             labels(&n),
             ["Zeta", "Beta note", "Alpha note", "Alpha group", "Mu note"]
+        );
+    }
+
+    /// The age at a note's row's end is how long ago its file changed; a note whose file is
+    /// gone has none. mdview shows no group name per row (the note's folder is there instead),
+    /// so the age takes the row's right end, and the folder returns where there is no age.
+    #[test]
+    fn an_age_is_what_the_file_was_at_the_read_and_a_saved_note_is_looked_at_again() {
+        let s = scratch("age");
+        let lib = s.join("library");
+        library_at(&lib);
+        let budget = lib.join("Personal/Budget.md");
+        let now = std::time::SystemTime::now();
+        // Budget was written 40 days ago: "1 mo" at the row's end.
+        let older = now - std::time::Duration::from_secs(40 * 24 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&budget)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(older))
+            .unwrap();
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        assert_eq!(n.age(&budget, now), Some("1 mo".to_string()));
+        assert_eq!(n.age(&lib.join("Personal/Gone.md"), now), None);
+        // mdview writes the note (a task box ticked): the age is what the file is now.
+        std::fs::File::options()
+            .write(true)
+            .open(&budget)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(now))
+            .unwrap();
+        n.saved(&budget);
+        assert_eq!(n.age(&budget, now), Some("now".to_string()));
+        // A file mdview never wrote is left alone by `saved`.
+        n.saved(&lib.join("Personal/Gone.md"));
+        assert_eq!(n.age(&lib.join("Personal/Gone.md"), now), None);
+    }
+
+    /// The time sorts go by the times taken with the library: the notes and the groups newest
+    /// first, and what has no such time after what has.
+    #[test]
+    fn the_time_sorts_go_by_the_times_taken_with_the_library() {
+        let s = scratch("sort-times");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(
+            lib.join("aaa.md"),
+            "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n",
+        )
+        .unwrap();
+        std::fs::write(lib.join("zzz.md"), "# Kappa\n\n- [Mu note](<m/Mu.md>)\n").unwrap();
+        std::fs::create_dir_all(lib.join("a")).unwrap();
+        std::fs::write(lib.join("a/Beta.md"), "# Beta\n").unwrap();
+        std::fs::write(lib.join("a/Alpha.md"), "# Alpha\n").unwrap();
+        std::fs::create_dir_all(lib.join("m")).unwrap();
+        std::fs::write(lib.join("m/Mu.md"), "# Mu\n").unwrap();
+        // Alpha changed a day ago, Beta an hour ago, Mu just now: in Last changed, Kappa's
+        // group first (its note is the newest of any group), then Beta, then Alpha last.
+        let now = std::time::SystemTime::now();
+        let set = |path: &Path, ago: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(
+                    std::fs::FileTimes::new()
+                        .set_modified(now - std::time::Duration::from_secs(ago)),
+                )
+                .unwrap();
+        };
+        set(&lib.join("a/Alpha.md"), 24 * 3600);
+        set(&lib.join("a/Beta.md"), 3600);
+        set(&lib.join("m/Mu.md"), 60);
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        fn labels(n: &Notes) -> Vec<&str> {
+            n.rows.iter().map(|r| r.label.as_str()).collect()
+        }
+        n.choose_sort(Sort::Changed).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Kappa", "Mu note", "Zeta", "Beta note", "Alpha note"]
+        );
+        // A note whose file is gone has no time: after the ones that have one.
+        std::fs::remove_file(lib.join("m/Mu.md")).unwrap();
+        n.load();
+        n.choose_sort(Sort::Changed).unwrap();
+        assert_eq!(
+            labels(&n),
+            ["Zeta", "Beta note", "Alpha note", "Kappa", "Mu note"]
         );
     }
 }

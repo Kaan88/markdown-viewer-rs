@@ -399,6 +399,21 @@ nowhere="$(notes_settings s-nowhere "$(abs "$nl")/not-made")"
 sorted="$(abs "$nl/sorted")"
 cp -r "$nl/full/." "$sorted/"
 printf '[library]\nsort=changed\n' >"$sorted/library.ini"
+# The age at a note row's end is the file's time against the run's now, so each note's file
+# gets a fixed time, in the middle of a bucket of `fmt::age`, and the pane's shots draw the
+# same words every run ("2 h", "3 d", "20 d", "1 mo", "2 y"; Roadmap "1 h", so the Last-changed
+# pane leads with Work, the group with the newest note).
+notes_ages() { # library-folder
+    local t; t="$(date +%s)"
+    touch -d "@$((t - 5400))"    "$1/Work/Roadmap.md"
+    touch -d "@$((t - 9000))"    "$1/Personal/Budget.md"
+    touch -d "@$((t - 302400))"  "$1/Personal/Taxes.md"
+    touch -d "@$((t - 1771200))" "$1/Personal/Japan.md"
+    touch -d "@$((t - 3801600))" "$1/Personal/Lisbon.md"
+    touch -d "@$((t - 69120000))" "$1/Personal/Packing.md"
+}
+notes_ages "$nl/full"
+notes_ages "$nl/sorted"
 sorted_settings="$(notes_settings s-sorted "$sorted")"
 for theme in light dark; do
     # The face, with a note of the library open (its row selected); a group folded is in the unit test.
@@ -418,5 +433,7 @@ for theme in light dark; do
     MDEDIT_SETTINGS="$full" shot "palette-notes-$theme" --"$theme" --palette "" "$fx/showcase.md"
     # The sorts, from the head's button, with "Last changed" ticked (library.ini above).
     MDEDIT_SETTINGS="$sorted_settings" shot "menu-notes-sort-$theme" --"$theme" --files --notes --menu notes-sort "$sorted/Personal/Budget.md"
+    # The pane in the sort the library was left in: the age at a note row's right end, greyed.
+    MDEDIT_SETTINGS="$sorted_settings" shot "notes-pane-sorted-changed-$theme" --"$theme" --files --notes "$sorted/Personal/Budget.md"
 done
 ls "$out" | wc -l

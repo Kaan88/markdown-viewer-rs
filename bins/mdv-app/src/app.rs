@@ -153,6 +153,8 @@ pub enum Wake {
     Export(export::Progress),
     /// The helper thread found where the notes library is, as the window started.
     Library(crate::notes::Found),
+    /// The workspace opened a tab of, or wrote, a file the notes library lists.
+    Note(crate::workspace::NoteEvent),
     /// A file was read and parsed on its worker (`workspace/load.rs`).
     Loaded,
 }
@@ -3355,6 +3357,10 @@ pub fn run() -> i32 {
     let p = proxy.clone();
     app.ws.set_notes_wake(move || {
         let _ = p.send_event(Wake::Notes);
+    });
+    let p = proxy.clone();
+    app.ws.set_note_events(move |event| {
+        let _ = p.send_event(Wake::Note(event));
     });
     let p = proxy.clone();
     app.ws.set_load_wake(move || {

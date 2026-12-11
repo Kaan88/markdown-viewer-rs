@@ -1219,6 +1219,9 @@ impl App {
                 self.ws.take_loads();
             }
             Wake::Library(found) => self.library_found(found),
+            Wake::Note(event) => match event {
+                crate::workspace::NoteEvent::Saved(path) => self.ui.notes.saved(&path),
+            },
             Wake::FolderSearch => {
                 if self.ui.palette.as_mut().is_some_and(|p| p.poll_folder()) {
                     self.modal_changed();
