@@ -41,6 +41,12 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_HiDpi",
 ] }
 
+# macOS: an update that cannot swap the app bundle in one step fails and leaves the installed
+# bundle as it is (the owner's rule), where the default would fall back to two renames with a
+# moment of no app at the installed path. Cargo joins this feature to the entry above.
+[target.'cfg(target_os = "macos")'.dependencies]
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "ce0a195568db937bee836fa49721000bef936e16", features = ["exchange-required"] }
+
 # Linux is not built or run yet; these are the features it will need.
 [target.'cfg(not(windows))'.dependencies]
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }

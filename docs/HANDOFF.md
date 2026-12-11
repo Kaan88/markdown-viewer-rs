@@ -152,6 +152,16 @@ could not keep what a link does beside it. The app runs its own frame loop over 
   looked at: the tick and the warning sign in the muted ink before the text, the link in the
   accent after it.
 
+### macOS: an update that cannot swap the bundle in one step fails (`exchange-required`)
+
+`bins/mdv-app/Cargo.toml` has a `[target.'cfg(target_os = "macos")'.dependencies]` entry for
+`mdshared-app` at the same rev with `features = ["exchange-required"]`; Cargo joins it to the
+plain entry. The owner's rule: such an update fails and leaves the installed bundle (see
+`docs/UPDATE.md`, "macOS"). Checked with `cargo tree --target <triple> -e features -i
+mdshared-app`: on for `aarch64-apple-darwin` and `x86_64-apple-darwin`, off for Windows and
+Linux; `Cargo.lock` unchanged. Not built on a Mac here; no test of its own (the toolkit's
+bundle tests cover the refusal), CI's Mac jobs build it.
+
 ### The safer Windows updater (`updater::Guarded`, toolkit CS19)
 
 `updater::session()` makes `Guarded::new(APP, installed_files())`; `App::update_session` makes it

@@ -199,6 +199,20 @@ newer"). The Linux manifest entry (`linux-x86_64.asset/url/sha256`) is written b
 has not run. The release test (`the_release_scripts_write_a_manifest_this_build_reads`) runs on
 both systems.
 
+## macOS
+
+A Mac build reads its own manifest, `mdview-update-macos.txt` (`docs/MACOS.md`), and replaces
+the whole `mdview.app` bundle: the new bundle is checked, the bundle is locked and the two are
+exchanged in one step (`renamex_np` with `RENAME_SWAP`), so the installed path always holds an
+app. **From the 1.4.0 code on, an update that cannot make that one-step swap fails** (the owner's
+rule, 2026-12-11): mdview turns on the toolkit's `mdshared-app` feature `exchange-required` for
+macOS (`bins/mdv-app/Cargo.toml`, a `cfg(target_os = "macos")` entry). On a volume that cannot
+exchange two folders, the default would fall back to two renames, with a moment when no app is
+at the installed path; with the feature the update fails, nothing is changed, the installed
+bundle stays and the bar offers the update again. Checked on Windows with `cargo tree` (the
+feature is on for both Mac targets and off for Windows and Linux); not built or run on a Mac
+here.
+
 ## Releasing from Linux
 
 Added 2026-11-14; checked against the scripts on the same day for 0.3.0. Both platforms' files can
