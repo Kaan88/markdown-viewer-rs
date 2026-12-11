@@ -90,6 +90,19 @@ fn an_export_toast_shows_the_file_in_its_folder() {
     assert_eq!(a.toasts.current().count(), 0, "the toast goes");
 }
 
+/// When the file manager cannot show the exported file, the toast goes and a warning says so.
+#[test]
+fn a_failed_reveal_says_so() {
+    let mut a = app(&["showcase.md"]);
+    a.reveal_fails = true;
+    let file = std::env::temp_dir().join("mdview-gone.html");
+    a.reveal(&file);
+    assert_eq!(a.revealed, [file]);
+    let s = a.ws.status_line().expect("a warning");
+    assert_eq!(s.text, "Could not show mdview-gone.html in its folder");
+    assert_eq!(s.glyph, Some(mdshared_ui::glyph::WARN));
+}
+
 /// A toast of text alone takes no press: the page under it gets it, as before.
 #[test]
 fn a_plain_toast_lets_the_press_through_to_the_page() {
