@@ -522,6 +522,72 @@ fn an_open_of_a_file_the_library_does_not_list_writes_nothing() {
     let _ = root;
 }
 
+/// The notes' times are read on their thread: the face is drawn at once with no ages (the
+/// written order, every sort stable on it), and the rows follow the times when the wake
+/// brings them — no polling, the one wake.
+#[test]
+fn the_times_arrive_after_the_first_draw_and_the_rows_follow_them() {
+    use std::sync::mpsc::channel;
+    let (_, lib) = drag_library("times-arrive");
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = channel();
+    a.ui.notes.set_times_wake(move || _ = tx.send(()));
+    // Mu made just now, Beta an hour ago, Alpha two hours ago (times set before the read, so
+    // it sees them): under a sort by change, Mu first, then Beta, then Alpha.
+    let now = std::time::SystemTime::now();
+    let back = |path: &std::path::Path, secs: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(now - std::time::Duration::from_secs(secs)),
+            )
+            .unwrap();
+    };
+    back(&lib.join("m/Mu.md"), 5);
+    back(&lib.join("a/Beta.md"), 3600);
+    back(&lib.join("a/Alpha.md"), 7200);
+    click(&mut a, Hit::PaneFace(1));
+    a.compose();
+    let beta = lib.join("a/Beta.md");
+    assert!(
+        a.ui.notes.age(&beta, now).is_none(),
+        "the first draw has no times yet"
+    );
+    // No times yet: even a sort by time keeps the written order (every sort is stable on it).
+    a.ui.notes
+        .choose_sort(mdshared_app::library::order::Sort::Changed)
+        .unwrap();
+    let written: Vec<String> =
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|r| r.kind != Kind::Group)
+            .map(|r| r.label.clone())
+            .collect();
+    assert_eq!(written, ["Beta note", "Alpha note", "Mu note"]);
+    // The read lands on its thread: one wake, the ages are what was read, and the rows go
+    // by them — Mu, made last, first.
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("the times wake");
+    a.woken(Wake::LibraryTimes);
+    a.compose();
+    assert_eq!(
+        a.ui.notes.age(&beta, now),
+        Some("1 h".to_string()),
+        "the ages are what was read"
+    );
+    let sorted: Vec<String> =
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|r| r.kind != Kind::Group)
+            .map(|r| r.label.clone())
+            .collect();
+    assert_eq!(sorted, ["Mu note", "Beta note", "Alpha note"]);
+}
+
 /// A library of one group with two notes, the second named so the drags below can move it, and
 /// another group to drag into.
 fn drag_library(name: &str) -> (PathBuf, PathBuf) {

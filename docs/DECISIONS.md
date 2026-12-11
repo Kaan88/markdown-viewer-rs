@@ -114,3 +114,25 @@ auto-scroll), or the owner wanting drags across sorts.
 **From.** The brief of 2026-12-11, item 5; the toolkit's `dnd` module note and
 `docs/features/library-sort-ages-manual.md` at `2fe67cb`. mdedit's drag is its D-331, the same
 model beside the same writers.
+
+## D-006 — 2026-12-12 — The notes' times are read on a thread of their own; the rows keep the order they had until the read lands
+
+**Decision.** `Times::read` (a look at every listed note's file, and the log of opens; 42 ms
+with 312 notes in mdedit) runs on the toolkit's `job::Job` when the window can be woken, not
+on the window's thread: the face is on the launch path when it shows at start. `Notes::load`
+builds its rows at once from the times already known — after a Refresh, the ones it showed;
+on the first read, none, under which every sort is stable, so the pane shows the written
+order — and the rows follow the new times when the read lands, on the job's one wake (no
+polling, nothing at idle). Only the newest read's result is ever taken: a newer read lets an
+older go, and a wake from it applies nothing. Without a wake — a `--shot` render, a test,
+`--no-session` runs that draw without a loop — the read is done in line, where it always was,
+so the shots keep their times at once; mdedit reads them in line there too.
+**Why.** The launch budget is the window's, and the read is the library's largest; one
+rearrange when the times land beats two (reorder to the written order, then to the times
+again), and the written order is what every reader of mdview 1.3.0 saw.
+**Overturned by.** A reader complaining that a time sort shows the written order for a
+moment at the first read (then the pane says so, or holds the rows back until the times
+land).
+**From.** mdedit's `library_times_start`/`library_times_take` (its app/library.rs), read at
+the owner's asking; mdview's own background load (`workspace/load.rs`, PR #22) for the wake
+and the job. mdedit's decisions of the same shape are its D-327 to D-331.

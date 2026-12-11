@@ -18,6 +18,7 @@ use crate::chrome::{Ctx, glyph};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::ui::{Hit, Scroller, Side, Ui};
 use crate::workspace::Workspace;
+use mdshared_app::job::Job;
 use mdshared_app::library::order::{self, Order, Sort};
 use mdshared_app::library::put::{self, PutError};
 use mdshared_app::library::times::Times;
@@ -30,6 +31,7 @@ use mdshared_ui::pane::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Said when a note's file is not where the library says.
 pub const MISSING: &str = "That note is not where the library says it is.";
@@ -260,8 +262,18 @@ pub struct Notes {
     /// The sort and the groups' order of this library, from `library.ini` in its folder.
     order: Order,
     /// When each note's file changed, was made and was last opened, taken with the library
-    /// ([`Times::read`]): what the time sorts go by, and the age at a row's end.
+    /// ([`Times::read`]): what the time sorts go by, and the age at a row's end. The read
+    /// looks at every note's file, so it runs on a thread of its own ([`Self::start_times`])
+    /// when the window can be woken; until it lands the rows keep the times known before (the
+    /// first read: none, every sort stable on the written order).
     times: Times,
+    /// The times being read on their thread (`job::Job`, one at a time: a newer read cancels
+    /// an older, and only this job's result is ever taken). The work answers `None` when it
+    /// was cut short.
+    times_job: Option<Job<Option<(PathBuf, Times)>>>,
+    /// The window's wake, set once its loop runs: without one (a `--shot` render, a test)
+    /// the times are read in line, where the read always was.
+    times_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     pub rows: Vec<Row>,
     folded: HashSet<String>,
     pub pending: Option<Pending>,
@@ -289,6 +301,8 @@ impl Notes {
             arranged: None,
             order: Order::default(),
             times: Times::default(),
+            times_job: None,
+            times_wake: None,
             rows: Vec::new(),
             folded: HashSet::new(),
             pending: None,
@@ -310,6 +324,9 @@ impl Notes {
         self.arranged = None;
         self.order = Order::default();
         self.times = Times::default();
+        if let Some(job) = self.times_job.take() {
+            job.cancel();
+        }
         self.keys = None;
         self.rows.clear();
         self.stamp += 1;
@@ -332,19 +349,100 @@ impl Notes {
         }
     }
 
-    /// Reads the library again: the library, the sort and the groups' order of it
-    /// (`library.ini`), and the times the time sorts go by, all together, wherever the library
-    /// is read (showing the face, Refresh, after an add).
+    /// Reads the library again: the library and the sort and the groups' order of it
+    /// (`library.ini`), together, wherever the library is read (showing the face, Refresh,
+    /// after an add). The notes' times are asked for beside it ([`Self::start_times`]): the
+    /// rows are built from the times known before, and follow the new ones when they land
+    /// ([`Self::take_times`]).
     pub fn load(&mut self) {
         self.available = self.dir.as_deref().is_some_and(Path::is_dir);
         self.library = self.dir.as_deref().map(library::read);
         self.order = self.dir.as_deref().map(Order::read).unwrap_or_default();
-        self.times = self.library.as_ref().map(Times::read).unwrap_or_default();
+        self.start_times();
         self.rearrange();
         self.keys = None;
         // What `tree::empty_state` says, from the look just taken.
         self.no_rows = if self.available { NO_NOTES } else { NO_FOLDER };
         self.rebuild();
+    }
+
+    /// Tells the window how to be woken when the notes' times have been read on their thread.
+    /// Without a wake (a `--shot` render, a test) the read is done in line, where it always
+    /// was, and the face is drawn with its times at once.
+    pub fn set_times_wake(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.times_wake = Some(Arc::new(wake));
+    }
+
+    /// Starts the read of the notes' times on a thread of their own — a look at every listed
+    /// note's file, and the log of opens (42 ms with 312 notes in mdedit): never on the
+    /// window's thread, where the first read of the face is on the launch path. A read still
+    /// running is let go first, and only this newest read's result is ever taken. Without a
+    /// wake, or when no thread can be made, the read is done here.
+    fn start_times(&mut self) {
+        if let Some(job) = self.times_job.take() {
+            job.cancel();
+        }
+        let Some(library) = self.library.clone() else {
+            self.times = Times::default();
+            return;
+        };
+        if library.groups.is_empty() {
+            self.times = Times::default();
+            return;
+        }
+        let Some(wake) = self.times_wake.clone() else {
+            self.times = Times::read(&library);
+            return;
+        };
+        let started = Job::start(
+            move || wake(),
+            move |cancel, _| {
+                if cancel.cancelled() {
+                    return None;
+                }
+                let times = Times::read(&library);
+                (!cancel.cancelled()).then_some((library.dir.clone(), times))
+            },
+        );
+        match started {
+            Ok(job) => self.times_job = Some(job),
+            // No thread to be had: the read is worth the wait it takes here.
+            Err(_) => {
+                if let Some(library) = self.library.as_ref() {
+                    self.times = Times::read(library);
+                }
+            }
+        }
+    }
+
+    /// Takes the notes' times read on their thread, once they are there (the window's wake).
+    /// True when a result was taken and applied: the rows follow the new times and the ages
+    /// at their ends are the new times'. A wake from a read that a newer one let go answers
+    /// false, and so does one while the read still runs.
+    pub fn take_times(&mut self) -> bool {
+        let Some(job) = self.times_job.as_ref() else {
+            return false;
+        };
+        let read = job.take();
+        if read.is_none() && job.running() {
+            return false;
+        }
+        self.times_job = None;
+        let Some(Some((dir, times))) = read else {
+            return false;
+        };
+        // The read was of this library: the folder may have changed while it ran.
+        if !self
+            .dir
+            .as_deref()
+            .is_some_and(|d| mdshared_app::paths::same_path(d, &dir))
+        {
+            return false;
+        }
+        self.times = times;
+        self.rearrange();
+        self.rebuild();
+        true
     }
 
     /// The library in the sort chosen for it: the one the rows and the palette list.
@@ -1235,6 +1333,54 @@ mod tests {
         // A file mdview never wrote is left alone by `saved`.
         n.saved(&lib.join("Personal/Gone.md"));
         assert_eq!(n.age(&lib.join("Personal/Gone.md"), now), None);
+    }
+
+    /// The times that arrive under a held row are one thing; here, the read that a newer read
+    /// let go never applies, whatever its wake says: only the newest read's result is ever
+    /// taken, so the times are the newest read's.
+    #[test]
+    fn an_older_read_of_the_times_is_never_applied_after_a_newer() {
+        use std::sync::mpsc::channel;
+        let s = scratch("times-stale");
+        let lib = s.join("library");
+        library_at(&lib);
+        let budget = lib.join("Personal/Budget.md");
+        let (tx, rx) = channel();
+        let mut n = Notes::new(Some(lib.clone()));
+        n.set_times_wake(move || _ = tx.send(()));
+        let now = std::time::SystemTime::now();
+        n.show(true);
+        // The first read has its result by now (two notes are read in a moment); it is left
+        // untaken. Budget made forty days ago, and a newer read asked for.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::fs::File::options()
+            .write(true)
+            .open(&budget)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(now - std::time::Duration::from_secs(40 * 24 * 3600)),
+            )
+            .unwrap();
+        n.load();
+        // The older read's wake and the newer one arrive in some order: whichever it is, what
+        // is applied is the newer read's times.
+        let mut applied = false;
+        for _ in 0..3 {
+            if rx.recv_timeout(std::time::Duration::from_secs(10)).is_err() {
+                break;
+            }
+            applied |= n.take_times();
+            if applied {
+                break;
+            }
+        }
+        assert!(applied, "the newer read landed");
+        assert_eq!(
+            n.age(&budget, now),
+            Some("1 mo".to_string()),
+            "not the older read's times"
+        );
     }
 
     /// The time sorts go by the times taken with the library: the notes and the groups newest

@@ -1224,6 +1224,12 @@ impl App {
                 self.ws.take_loads();
             }
             Wake::Library(found) => self.library_found(found),
+            Wake::LibraryTimes => {
+                // The notes' times arrived: the rows follow them and the ages are theirs.
+                if self.ui.notes.take_times() {
+                    self.redraw();
+                }
+            }
             Wake::Note(event) => match event {
                 crate::workspace::NoteEvent::Opened(path) => self.note_opened(&path),
                 crate::workspace::NoteEvent::Saved(path) => self.ui.notes.saved(&path),

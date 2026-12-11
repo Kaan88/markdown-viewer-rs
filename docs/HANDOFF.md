@@ -32,11 +32,12 @@ commit each.
 - **The age** (mdedit's D-307, mdview's D-004): a note row shows `times.age(path, now)` at its
   right end where it showed the note's folder; a note whose file is gone shows no age and keeps
   its folder; groups and sections keep their home folder. The palette keeps the group and
-  section in a note's hint. `Times::read` runs with `library::read` in `Notes::load`, on the
-  same thread the library was read on before this branch (no worker was added), one `now` per
-  frame, no disk in a frame. mdview's one write to a note's file (a task box ticked) reaches
-  the library through a new workspace sink (`NoteEvent::Saved`, the wake `Wake::Note`), and the
-  times look at the file again.
+  section in a note's hint. The times are read on a thread of their own (D-006; mdedit's read
+  cost 42 ms with 312 notes): `Notes::load` builds its rows at once from the times known
+  before — on the first read none, every sort stable on the written order — and the rows
+  follow the new times on the job's one wake. mdview's one write to a note's file (a task box
+  ticked) reaches the library through a new workspace sink (`NoteEvent::Saved`, the wake
+  `Wake::Note`), and the times look at the file again.
 - **Last opened**: `Workspace::open` tells the sink `NoteEvent::Opened` when a tab is pushed;
   the window finds the library's entry (`tree::listing`), writes the log on a worker
   (`record_open`: it fsyncs), and applies `times.opened` at once, so the Last opened sort
@@ -67,6 +68,14 @@ commit each.
   dragged below another; Escape cancelling; a lost press cancelling; no drag outside Manual.
   The task-tick test was caught by the release workspace run (the open fires its own event
   first; the sink is set after the open).
+- **The times read off the window's thread** (2026-12-12, D-006, the owner's change after the
+  review): `Notes::load` starts `Times::read` on the toolkit's `job::Job` and builds its rows
+  from the times known before (first read: none, sorts stable); the one wake
+  (`Wake::LibraryTimes`) applies them — `take_times` takes only the newest read's result, so
+  a read a newer one let go applies nothing. Without a wake (a shot, a test) the read is in
+  line, so the shots keep their times at once. Tests: the times arrive after the first draw
+  and the rows follow them (fails with the read in line); an older read's result is never
+  applied after a newer (fails with stale results drained).
 - **Shots** (`tests/shots.sh`), both themes, looked at: `menu-notes-sort-*` (the menu open,
   "Last changed" ticked, on a scratch library with a `library.ini`), `notes-pane-*` (moved: the
   ages at the note rows; the script now sets each note file's time to a fixed mid-bucket
@@ -74,8 +83,11 @@ commit each.
   changed), `notes-drag-*` (`--notes-drag <title>`: a held note, the line, the ghost). The
   moved `notes-pane-*` mean a future pin move compares them with the ages in mind (the same
   fixed times, the same words — byte-identical is still the rule).
-- **Budgets**: `docs/measurements/2026-12-12-library-against-main.md` (9 interleaved runs
-  against `origin/main`, a 300-note library read at launch, the PC busy).
+- **Budgets**: `docs/measurements/2026-12-12-library-times-against-main.md` (9 interleaved
+  runs against `origin/main`, a 300-note library read at launch, the PC at 21 % load: first
+  frame medians 425.8 and 430.0 ms, level, and B's spread a quarter of A's; private memory
+  16.6 and 16.9 MiB, +372 KiB). The earlier, before-the-change figures are in
+  `2026-12-12-library-against-main.md`.
 - **Not verified**: by hand in a real window with mdedit running beside it (both writing the
   library); Linux and macOS (CI only); `times.refresh` after a save on a differently-spelled
   path (the toolkit's `same_note` covers spelling, not tried by hand here).
