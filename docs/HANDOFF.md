@@ -11,6 +11,84 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
+
+The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the
+toolkit's `main` on 2026-12-11 (merge of #357; 929 commits, toolkit PRs #118 to #357), in every
+place it is pinned: the seven keys of `bins/mdv-app/Cargo.toml` and the three of
+`bins/mdv-bench/Cargo.toml`. The winit and softbuffer forks stay at `62fa727` and `dd18fec`.
+`62fa7270760a4d47f558625da2e6e2a1d7d09983` is the head of `Kaan88/winit` branch `md-0.30.13`
+(checked with `git ls-remote` on 2026-12-11), so it is the rev to pin; the `89ace86` that the
+toolkit's `docs/LINUX.md` names ("Both apps pin winit 89ace86...", a line from 2026-11-14) is
+not that head and is stale there. mdedit pins `62fa727` too. Phase 1, item 1 of mdedit's
+`docs/work-plan-2026-12.md`, beside mdedit's own move (mdedit PR #32, to `0251158`; between the
+two only CI and the advisory bumps of `serde_json` and `url` in the toolkit's own lockfile).
+
+**Decision (the work plan, 2026-12-11): move the pin and adopt nothing new.** The pieces that fit
+are listed in `docs/toolkit-suggestions-2026-12.md` (its 2026-12-11 section) and are the next item.
+
+- **No deprecation warning and no break.** Every `#[deprecated]` item is from 2026-11-28, already
+  in `7613c96`, and mdview uses none (it moved to the replacements in 1.2.2). The build and
+  clippy at `-D warnings` gave no warning; no `allow` was added.
+- **`Cargo.lock`**, every change following an exact pin in the toolkit: `image-webp` 0.2.4 to
+  0.2.5, `regex-syntax` 0.8.11 to 0.8.12, `notify` 8.2.1 to 9.0.0 with `notify-types` 2.3.0 to
+  2.3.1 and `xxhash-rust` 0.8.21 (new), the `ratex-*` math crates 0.1.15 to 0.1.16, and the
+  older copies of `fancy-regex` (0.14 to 0.20.2), `phf*` 0.11 and `rand` 0.8 replaced. Gone:
+  `rust-embed` (3), `mime`, `mime_guess`, `sha2` 0.11 and its helpers (`digest`,
+  `block-buffer`, `crypto-common`, `hybrid-array`, `const-oid`, `cpufeatures`, `typenum`). One
+  package is new: `xxhash-rust`.
+- **Behaviour changes that reach mdview with no call of its own** (toolkit `docs/CHANGES.md`):
+  a settings text row with the keyboard (Page font, Code font) draws an accent border with a
+  2 px inner glow instead of the accent bar at its foot (#169; new shots
+  `settings-font-focus-light`, `-dark`); italic runs in a face without an italic lean (#238;
+  `emoji-light` shows the keycap 1 in italic text leaning); the Windows updater replaces the
+  running exe in one rename (#310), the AppImage is swapped with `RENAME_EXCHANGE` (#311), the
+  macOS bundle is checked, locked and swapped in one step (#120); a cargo-built exe is told by
+  cargo's layout and cargo's `CACHEDIR.TAG` in the target directory (#168, #197; see the next
+  item); `mdshared-fetch` refuses a plainly local URL before any proxy
+  (#147, Linux and macOS); the AppImage's desktop entry gains `TryExec=` and every entry of ours
+  is rewritten once (#339, `desktop_entry::ensure`); on X11 with `MD_SHADOW=client` a maximized
+  or tiled window clears its margin instead of shading it (#335, `Shadow::paint_frame`); the
+  macOS open-documents handler runs with no lock held (#150); the folder watcher is `notify` 9
+  (#132). Host-only, tray, layers, terminal and pty entries cannot reach the app, which runs its
+  own winit loop.
+- **A development build on a PC with a global `build-dir` acts installed.** At this pin
+  `installed_files` no longer goes by the folder's name: `cargo_built` (toolkit `updater.rs`)
+  wants cargo's `CACHEDIR.TAG` in the target directory above `release`. With `build-dir` set (this
+  PC's `~/.cargo/config.toml`), cargo writes the tag into the build directory
+  (`D:\cargo-build\...`) and `target\` has none, so `target\release\mdview.exe` counts as an
+  installed copy: started with a session (no `--no-session`), it runs `clean_up` in
+  `target\release` and checks GitHub at launch, and Update would try to replace it. Every
+  `--no-session` start (all shots, tests and measurements) skips the updater. The test
+  `a_cargo_build_does_not_update_itself` still passes only because a test binary runs from the
+  build directory, which has the tag. This holds until a toolkit fix (being made there) is
+  pinned; nothing in mdview works around it.
+- **Shots**: 210 at both pins (`tests/shots.sh`, `shots-check.sh` 158 wanted, 0 bad); 207
+  byte-identical; the three that differ are explained above (`emoji-light`, 167 pixels around the
+  keycap; the two focus shots, the box's border).
+- **Measured** (`docs/measurements/2026-12-11-toolkit-2ce2ec5-against-7613c96.md`, on a busy PC):
+  private memory 26.0 MiB at both pins, no CPU at idle, scroll frame level; the first frame
+  could not be judged on the loaded machine, level between the builds. `mdview.exe` 10,409,984
+  to 11,026,944 bytes (+5.9 %).
+- **New shot flag** `--focus-setting <id>`: Settings with a row focused and left as it is (section
+  3's table; refused together with `--flip-setting`; tests
+  `a_shot_focuses_the_settings_row_it_names_and_refuses_one_that_is_not_there`,
+  `the_focused_settings_row_takes_the_keyboard_and_keeps_its_text`).
+- **New fixture and shots** `fixtures/italic.md`, `italic-light`, `italic-dark`: italic Latin,
+  Greek and Cyrillic (Segoe UI's own italic), and Japanese, Chinese, Korean, a keycap and symbols
+  in faces without an italic, which lean from this pin (#238); at `7613c96` those stood upright.
+  The new file is one more row in the Files pane of `fixtures/`, so ten shots that show that
+  pane (`files-pane`, `both-panes`, `files-turn*`, `folder-search-*`, `notes-switch-files-*`)
+  move by one row from this commit on, and folder search counts 29 files, not 28.
+- **The update manifest's `size` key** (toolkit `cbd6dae9`) must not be written while 1.3.0 or
+  older copies update from it: they refuse the whole manifest. See `docs/UPDATE.md`, "Manifest";
+  both manifest scripts refuse unknown lines, and `release_manifest.rs` checks the release's.
+- Not verified: a real window by hand; Linux and macOS (CI only); the real updater swaps on any
+  system; whether `updater::tests::a_cargo_build_does_not_update_itself` now passes on cargo 1.100
+  (the toolkit's `cargo_built` knows 1.100's `build/<package>/<hash>/out` layout; not tried).
+  After merging: the toolkit's `docs/CATALOGUE.md` names mdview at `7613c96`; a pull request
+  there moves it (CLAUDE.md, "Move the pin on purpose", step 5).
+
 ## Release 1.3.0 (2026-11-30, being prepared, not released)
 
 On the owner's word (2026-11-30): "make a new release with directwrite and everything else".
@@ -68,11 +146,11 @@ the apps session's (mdapps) asking, not for a release. What came with it that to
 - The toolkit's deprecations in this range (`TextField` and `Palette` methods) are not used by
   mdview since 1.2.2: no new warning at `-D warnings`.
 
-CI pins Rust 1.99.1 and every check above was run with `cargo +1.99.1`. On cargo 1.100 (this
-PC's default) `updater::tests::a_cargo_build_does_not_update_itself` fails, on `main` too, not
-because of the pin: 1.100 puts a test binary in `release/build/mdview/<hash>/out/`, not
-`deps/`, and `installed_files` takes that for an install. It passes on 1.99.1; see "Known
-gaps" below.
+CI pins Rust 1.99.1 and every check above was run with `cargo +1.99.1`. At this pin, on cargo 1.100
+(this PC's default) `updater::tests::a_cargo_build_does_not_update_itself` failed: 1.100 puts a
+test binary in `release/build/mdview/<hash>/out/`, and `installed_files` then went by the
+folder's name. From the pin `2ce2ec5` it goes by cargo's layout and `CACHEDIR.TAG` instead; see
+that section above and "Known gaps" below.
 
 ## Release 1.2.2 (2026-11-28, released)
 
@@ -1945,6 +2023,7 @@ Unset `MDV_ENGINE` for a smoke test of sibling discovery.
 | `--scroll-steps n` | Open a real window, wait until the page is refined, scroll n wheel steps, log timings, exit |
 | `--zoom-diagram N`, `--zoom-level F`, `--zoom-pan X,Y` | Open the N-th diagram (from 1) of the first document in the zoom view, at F device px per raster px (default 1.0, twice the page's size) and panned to X,Y (logical px), for a shot |
 | `--update-bar available\|installing\|installed\|installed-plain` | Show the update bar at that stage with a made-up version, for a shot |
+| `--dialog settings --focus-setting <id>` | Settings with the row of that id (`settings.rs`) focused and left as it is: a text row takes the keyboard, for a shot of its focus look. Not with `--flip-setting` (the shot exits with 2) |
 | `--check-update` | Look for a newer version as the app would, print the answer, exit. No window |
 
 ```sh
@@ -2593,11 +2672,16 @@ and the showcase's two decodes separately.
 - Table `colspan`/`rowspan` are laid out up to 200 columns. Highlighting covers fenced blocks only.
 - No bundled fonts, so the golden compare runs on Windows only and Linux metrics differ.
 - Any image format other than PNG, JPEG, GIF, WebP and SVG keeps its placeholder.
-- On cargo 1.100 `updater::tests::a_cargo_build_does_not_update_itself` fails (2026-11-30): the
-  test binary is built into `release/build/mdview/<hash>/out/`, and `installed_files`, which
-  looks for `release`, `debug` or `deps` as the folder's name, takes it for an installed copy.
-  It passes on 1.99.1, the toolchain CI pins. The toolkit's `installed_files` is the place to
-  fix it (it is the same on `main`).
+- **A cargo build can count as installed** (from the toolkit pin `2ce2ec5`, 2026-12-11).
+  `installed_files` tells a cargo build by cargo's layout (`<profile>`, `deps`, `examples`, and
+  cargo 1.100's `build/<package>/<hash>/out`) and cargo's `CACHEDIR.TAG` in the target directory
+  above it, no longer by the folder's name. With a global `build-dir` (this PC) the tag is in the
+  build directory, not in `target\`, so `target\release\mdview.exe` started with a session
+  acts as an installed copy (launch cleanup in `target\release`, an update check, an Update
+  that would replace it). Start development builds with `--no-session`. A toolkit fix is being
+  made; until it is pinned, this stays. `a_cargo_build_does_not_update_itself` passes on 1.99.1
+  (its binary runs from the build directory, which has the tag); on 1.100 it was not tried at
+  this pin (it failed at `7613c96`, when the rule was the folder's name).
 
 ## 12. Linux: what exists for the KDE run
 

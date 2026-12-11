@@ -113,6 +113,10 @@ pub struct Args {
     /// `--flip-setting <id>`: with `--dialog settings`, the row of that id (`settings.rs`)
     /// focused and turned with Space, for a shot; with `--motion-at`, as its switch slides.
     pub flip_setting: Option<u32>,
+    /// `--focus-setting <id>`: with `--dialog settings`, the row of that id focused and left
+    /// as it is (a text row takes the keyboard and shows its focus look), for a shot. Not with
+    /// `--flip-setting`: the shot refuses the two together.
+    pub focus_setting: Option<u32>,
     /// `--theme-flip <light|dark>`: a shot changes to this theme. Without `--light` or `--dark`,
     /// it uses the System choice and simulates a desktop flip from the opposite theme.
     /// With `--motion-at`, the shot shows the window crossfading.
@@ -328,6 +332,7 @@ impl Args {
                         .map(|ms| ms.min(10_000));
                 }
                 "--flip-setting" => out.flip_setting = value(&a).and_then(|v| v.parse().ok()),
+                "--focus-setting" => out.focus_setting = value(&a).and_then(|v| v.parse().ok()),
                 "--theme-flip" => {
                     out.theme_flip = match value(&a).as_deref() {
                         Some("light") => Some(false),
@@ -478,6 +483,9 @@ mod tests {
         assert_eq!(a.motion_at, Some(67));
         assert_eq!(parse("--flip-setting 5").flip_setting, Some(5));
         assert_eq!(parse("--flip-setting on").flip_setting, None);
+        assert_eq!(parse("--focus-setting 10").focus_setting, Some(10));
+        assert_eq!(parse("--focus-setting 10").flip_setting, None);
+        assert_eq!(parse("--focus-setting font").focus_setting, None);
         assert_eq!(parse("--theme-flip dark").theme_flip, Some(true));
         assert_eq!(parse("--theme-flip light").theme_flip, Some(false));
         assert_eq!(parse("--theme-flip sepia").theme_flip, None);

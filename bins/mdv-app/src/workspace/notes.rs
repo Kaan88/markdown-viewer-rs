@@ -1236,6 +1236,25 @@ A ref link [x] and [[x]].
     }
 
     #[test]
+    fn saving_an_open_file_wakes_the_watcher_and_the_tab_reloads() {
+        // The real watcher (notify 9 since toolkit 2ce2ec5) on a file already open and watched:
+        // another program saving it is seen, and the window's check reloads the tab.
+        let dir = temp_dir("watch-save");
+        let a = write(&dir, "A.md", "# Before\n");
+        let mut ws = Workspace::new(None);
+        ws.open(&a).unwrap();
+        show(&mut ws);
+        let (watcher, woken) = watcher_for(&ws);
+        write(&dir, "A.md", "# After the save, longer\n");
+        woken
+            .recv_timeout(Duration::from_secs(10))
+            .expect("saving the open file wakes");
+        watcher.woken();
+        assert!(ws.check_changed(), "the tab sees the new text");
+        assert!(!ws.check_changed(), "and only once");
+    }
+
+    #[test]
     fn a_note_made_beside_a_document_wakes_the_watcher_with_no_folder_open() {
         let dir = temp_dir("watch-beside");
         let a = write(&dir, "A.md", "[[Later]]\n");

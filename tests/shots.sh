@@ -60,6 +60,9 @@ shot everything-light --light --size 1280x800 "$fx/everything.md"
 shot everything-dark --dark --size 1280x800 "$fx/everything.md"
 shot tables-light --light "$fx/tables.md"
 shot emoji-light --light --size 900x700 "$fx/emoji.md"
+# Italic in faces with no italic of their own (CJK, Arabic, symbols): synthesised slant (toolkit #238).
+shot italic-light --light --size 900x600 "$fx/italic.md"
+shot italic-dark --dark --size 900x600 "$fx/italic.md"
 shot math-dark --dark "$fx/math.md"
 shot diagrams-light --light --size 1280x1000 "$fx/diagrams.md"
 shot html-extras-dark --dark "$fx/html-extras.md"
@@ -135,6 +138,10 @@ for theme in light dark; do
     shot "settings-switch-sliding-$theme" --"$theme" --dialog settings --flip-setting 5 --motion-at 67 "$fx/showcase.md"
 done
 shot settings-switch-turned-light --light --dialog settings --flip-setting 5 "$fx/showcase.md"
+# The Appearance page with the keyboard in the "Page font" box (id 10, empty, placeholder
+# "Default"): the toolkit's focus look of a settings text row, in both themes.
+shot settings-font-focus-light --light --dialog settings --focus-setting 10 "$fx/showcase.md"
+shot settings-font-focus-dark --dark --dialog settings --focus-setting 10 "$fx/showcase.md"
 # The Reading page's "Load images from this PC or local network" (id 36, off by default: the
 # settings-reading-* shots show it off) turned on, in both themes and at the smallest size.
 for theme in light dark; do

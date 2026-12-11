@@ -10,15 +10,15 @@ name = "mdview"
 path = "src/main.rs"
 
 [dependencies]
-mdview-core = { package = "mdshared-md-core", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
-mdview-render = { package = "mdshared-md-render", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
-mdview-preview = { package = "mdshared-md-preview", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6", features = ["server"] }
+mdview-core = { package = "mdshared-md-core", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2ce2ec586fa03b013891cac21465522d093a9eeb" }
+mdview-render = { package = "mdshared-md-render", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2ce2ec586fa03b013891cac21465522d093a9eeb" }
+mdview-preview = { package = "mdshared-md-preview", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2ce2ec586fa03b013891cac21465522d093a9eeb", features = ["server"] }
 # Lets Cargo select the toolkit's mdview-engine binary from this locked dependency graph.
 # The viewer does not link the engine library; the renderer launches the sibling binary.
-mdview-engine = { package = "mdshared-md-engine", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
-mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6", features = ["client-margin"] }
+mdview-engine = { package = "mdshared-md-engine", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2ce2ec586fa03b013891cac21465522d093a9eeb" }
+mdshared-fetch = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2ce2ec586fa03b013891cac21465522d093a9eeb" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2ce2ec586fa03b013891cac21465522d093a9eeb" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "2ce2ec586fa03b013891cac21465522d093a9eeb", features = ["client-margin"] }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 parley = "=0.12.0"
 # Views softbuffer's u32 pixels as bytes, so presenting is a row memcpy.

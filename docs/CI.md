@@ -9,7 +9,10 @@ default `GITHUB_TOKEN`.
 Runs on a push to `main`, on every pull request, and by hand (`workflow_dispatch`). A newer run of
 the same branch cancels the older one. Permissions: `contents: read`.
 
-The checks run on Linux, native Windows with MSVC, and both macOS architectures:
+The checks run on Linux, native Windows with MSVC, and macOS: Apple Silicon always, Intel only
+on a push to `main` and by hand, since GitHub queues `macos-15-intel` for an hour or more and the
+toolkit does the same (the owner, 2026-12-11). When the macOS queue is stuck, the same steps run
+on the owner's MacBook at the exact commit:
 
 1. `cargo fmt --all --check`
 2. `cargo clippy --release --workspace --all-targets -- -D warnings`
