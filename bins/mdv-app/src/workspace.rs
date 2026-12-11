@@ -5946,8 +5946,8 @@ mod tests {
         let file = write(&dir, "todo.md", "# List\n\n- [ ] one\n");
         let mut ws = workspace();
         ws.set_edit_always(true);
-        let (send, told) = std::sync::mpsc::channel();
-        ws.set_note_events(move |e| _ = send.send(e));
+        // The open of the file itself is told first (an event of its own): the sink is set
+        // after it, so the channel holds only the write.
         ws.open(&file).unwrap();
         assert!(ws.paint(800, 600, 1.0).is_some());
         let block = (0..800)
@@ -5958,6 +5958,8 @@ mod tests {
                     .find_map(|y| ws.hit(x as f32, y as f32).and_then(|hit| hit.task))
             })
             .expect("a task box under some point");
+        let (send, told) = std::sync::mpsc::channel();
+        ws.set_note_events(move |e| _ = send.send(e));
         assert_eq!(ws.click_task(block), TaskClick::Toggled);
         assert_eq!(
             told.recv_timeout(Duration::from_secs(10)).unwrap(),
