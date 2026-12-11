@@ -93,6 +93,8 @@ pub struct Args {
     pub field_menu: bool,
     /// Load the first document's remote images without showing the bar (for checks).
     pub load_remote: bool,
+    /// `--loading`: the active tab as it is while its file is read on the worker, for a shot.
+    pub loading: bool,
     /// Show the update bar at this stage (`available`, `installing` or `installed`) with a
     /// made-up version, for a shot. Nothing is looked up or downloaded.
     pub update_bar: Option<String>,
@@ -282,6 +284,7 @@ impl Args {
                 "--present-select" => out.present_select = true,
                 "--field-menu" => out.field_menu = true,
                 "--load-remote" => out.load_remote = true,
+                "--loading" => out.loading = true,
                 "--update-bar" => out.update_bar = value(&a),
                 "--zoom-diagram" => {
                     out.zoom_diagram = value(&a).and_then(|v| v.parse().ok()).filter(|&n| n >= 1);
@@ -520,6 +523,7 @@ mod tests {
         let p = parse("--present 2 --present-overview --present-select");
         assert!(!p.field_menu);
         assert!(parse("--palette x --field-menu").field_menu);
+        assert!(parse("--loading").loading && !parse("").loading);
         assert!(p.present_overview && p.present_select && p.present == Some(2));
         assert_eq!(a.dialog, Some(ShotDialog::Settings));
         let a = parse("--dialog settings --settings-section reading");

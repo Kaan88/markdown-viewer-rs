@@ -66,7 +66,36 @@ pub(super) struct Notes {
     backlinks_for: Option<(PathBuf, u64)>,
 }
 
+/// What parsing a file needs of the notes, taken to the load worker: the settings and the index
+/// as they are when the load starts (`workspace/load.rs`). A link the index learns of later is
+/// looked up again when the document arrives ([`Workspace::check_wiki_links`]).
+#[derive(Clone)]
+pub(super) struct NotesView {
+    config: Config,
+    index: Option<Arc<NoteIndex>>,
+}
+
+impl NotesView {
+    /// [`parse_document`] with these notes.
+    pub(super) fn parse(&self, folder_open: bool, path: &Path, bytes: &[u8]) -> Document {
+        parse_with(
+            &self.config,
+            self.index.as_deref(),
+            folder_open,
+            path,
+            bytes,
+        )
+    }
+}
+
 impl Notes {
+    pub(super) fn view(&self) -> NotesView {
+        NotesView {
+            config: self.config.clone(),
+            index: self.index.clone(),
+        }
+    }
+
     pub(super) fn new() -> Notes {
         Notes {
             config: notes_config(),
@@ -264,7 +293,8 @@ impl Workspace {
         let mut missing = Vec::new();
         let mut reparse = false;
         if doc.links.iter().any(|l| l.wiki) || !doc.wiki_text.is_empty() {
-            let mut decide = Decider::new(&self.notes, folder_open, &tab.path);
+            let (config, index) = (&self.notes.config, self.notes.index.as_deref());
+            let mut decide = Decider::new(config, index, folder_open, &tab.path);
             for (i, link) in doc.links.iter().enumerate().filter(|(_, l)| l.wiki) {
                 let Some(target) = parse_target(doc.str(link.dest)) else {
                     continue;
@@ -457,7 +487,12 @@ impl Workspace {
         let Ok(tab) = self.open(&entry.path) else {
             return false;
         };
-        self.load(tab);
+        // The link is looked for in the document: it is read now, not on the worker.
+        self.load_now(tab);
+        // A file that could not be read after all is not open.
+        if (self.tabs.get(tab)).is_none_or(|t| !same_file(&t.path, &entry.path)) {
+            return false;
+        }
         // The link in the opened document: the same one, counted among its links to the note
         // the reader came from. The index counted in the file's text, so this is a best match.
         let spans = self.tabs[tab]
@@ -509,7 +544,23 @@ pub(super) fn parse_document(
     path: &Path,
     bytes: &[u8],
 ) -> Document {
-    let mut decide = Decider::new(notes, folder_open, path);
+    parse_with(
+        &notes.config,
+        notes.index.as_deref(),
+        folder_open,
+        path,
+        bytes,
+    )
+}
+
+fn parse_with(
+    config: &Config,
+    index: Option<&NoteIndex>,
+    folder_open: bool,
+    path: &Path,
+    bytes: &[u8],
+) -> Document {
+    let mut decide = Decider::new(config, index, folder_open, path);
     let mut document = parse_bytes_wiki_embeds(bytes, &mut |note, embed| {
         if embed {
             decide.answer_embed(note)
@@ -564,7 +615,9 @@ fn dangling(doc: &Document, dest: mdview_core::model::StrRef) -> bool {
 /// the same document (an empty name) is always a link, since it needs only the document; whether
 /// its heading or block is there is settled after the parse (`dangling`).
 struct Decider<'a> {
-    notes: &'a Notes,
+    config: &'a Config,
+    /// The open folder's index, whether or not it covers this file.
+    index: Option<&'a NoteIndex>,
     folder_open: bool,
     path: &'a Path,
     /// The index when it covers this file.
@@ -576,12 +629,18 @@ struct Decider<'a> {
 }
 
 impl<'a> Decider<'a> {
-    fn new(notes: &'a Notes, folder_open: bool, path: &'a Path) -> Decider<'a> {
+    fn new(
+        config: &'a Config,
+        index: Option<&'a NoteIndex>,
+        folder_open: bool,
+        path: &'a Path,
+    ) -> Decider<'a> {
         Decider {
-            notes,
+            config,
+            index,
             folder_open,
             path,
-            covered: notes.index.as_deref().filter(|i| i.covers(path)),
+            covered: index.filter(|i| i.covers(path)),
             listing: None,
             answers: HashMap::new(),
         }
@@ -624,7 +683,7 @@ impl<'a> Decider<'a> {
         if let Some(index) = self.covered {
             return index.resolve(Some(self.path), note).is_some();
         }
-        let config = &self.notes.config;
+        let config = self.config;
         let Some(dir) = self.path.parent() else {
             return false;
         };
@@ -645,9 +704,7 @@ impl<'a> Decider<'a> {
         };
         beside
             || self
-                .notes
                 .index
-                .as_ref()
                 .is_some_and(|index| index.resolve(None, note).is_some())
     }
 }

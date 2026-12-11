@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod load;
 mod notes;
 pub use notes::WIKI_SCHEME;
 
@@ -270,6 +271,8 @@ enum Reveal {
     Anchor(String),
     /// A text range, such as the current find match.
     Range(u32, u32),
+    /// A line of the file, asked for while the file was being read.
+    Line(SourcePlace),
 }
 
 /// The active tab's layout: the options it was made for and what the workspace derives from it.
@@ -342,6 +345,8 @@ pub struct Tab {
     /// How long the tab has shown in a focused window, in milliseconds, added up across runs
     /// ([`mdshared_app::brief`]); `None` for a file the session has no count for.
     focus_ms: Option<u64>,
+    /// The file is being read on a worker (`workspace/load.rs`).
+    pending: Option<load::Pending>,
 }
 
 impl pins::Pinnable for Tab {
@@ -448,10 +453,14 @@ impl Tab {
             pinned: false,
             seen: 0,
             focus_ms: Some(0),
+            pending: None,
         }
     }
 
+    /// The tab's document from now on. A read of the file under way is older than this and is
+    /// dropped.
     fn set_document(&mut self, doc: Document, stamp: FileStamp) {
+        self.pending = None;
         self.revision += 1;
         self.stats = DocStats::of(&doc);
         self.remote.count = remote_images(&doc);
@@ -636,6 +645,8 @@ pub struct Workspace {
     stale: Vec<PathBuf>,
     /// The clock of focused time, run for the tab in front ([`Workspace::focus_tick`]).
     focus_clock: brief::Clock<PathBuf>,
+    /// How files are read: on a worker in a window, in-line otherwise (`workspace/load.rs`).
+    loads: load::Loads,
 }
 
 impl Workspace {
@@ -651,8 +662,14 @@ impl Workspace {
         Workspace::from_session(saved, session_path)
     }
 
-    /// [`new`](Self::new) with the session already read (`saved`, from `session_path`).
+    /// [`new`](Self::new) with the session already read (`saved`, from `session_path`). Files
+    /// are read in-line; a window uses
+    /// [`from_session_in_background`](Self::from_session_in_background).
     pub fn from_session(saved: Session, session_path: Option<PathBuf>) -> Workspace {
+        Workspace::starting(saved, session_path, false)
+    }
+
+    fn starting(saved: Session, session_path: Option<PathBuf>, background: bool) -> Workspace {
         #[cfg(test)]
         crate::test_engine::require_engine();
         let mut ws = Workspace {
@@ -691,6 +708,7 @@ impl Workspace {
             day: 0,
             stale: Vec::new(),
             focus_clock: brief::Clock::default(),
+            loads: load::Loads::new(background),
         };
         for (i, path) in ws.session.tabs.clone().into_iter().enumerate() {
             let path = canonical_or_absolute(&path);
@@ -887,7 +905,12 @@ impl Workspace {
             let Some(next) = next else { return false };
             let here = self.place();
             // A file that has gone since is skipped, not an error to show.
-            if self.open(&next.path).is_err() {
+            let Ok(index) = self.open(&next.path) else {
+                continue;
+            };
+            // The place is a scroll offset, which needs the page: read the file now.
+            self.load_now(index);
+            if self.active != Some(index) {
                 continue;
             }
             if let Some(here) = here {
@@ -1024,30 +1047,40 @@ impl Workspace {
             // The key of a tab that has no file, and the tab is gone: nothing to read.
             return Err(String::new());
         }
-        match read_stable(&path) {
-            Ok(loaded) => {
-                let mut tab = Tab::unloaded(path.clone());
+        let mut tab = Tab::unloaded(path.clone());
+        // In a window the file is read on a worker and the tab shows at once; what the read
+        // would refuse at its first step is refused here, so no tab opens for it.
+        let checked = match self.loads.in_background() {
+            true => load::check_readable(&path).map(|()| None),
+            false => read_stable(&path).map(Some),
+        };
+        match checked {
+            Ok(Some(loaded)) => {
                 let folder_open = self.session.folder.is_some();
                 let document =
                     notes::parse_document(&self.notes, folder_open, &path, &loaded.bytes);
                 tab.keep = self.remembered(&path, &document);
                 tab.set_document(document, loaded.stamp);
-                self.tabs.push(tab);
-                // macOS: the Dock icon's menu and Recent Items list it too.
-                note_native_recent(&path);
-                self.recents.add(path);
-                self.relabel();
-                let index = self.tabs.len() - 1;
-                self.activate(index);
-                self.persist();
-                Ok(index)
+            }
+            Ok(None) => {
+                let back_to = self.active_tab().map(|t| t.path.clone());
+                tab.pending = self.spawn(&path, load::Kind::Open { back_to });
             }
             Err(e) => {
                 let text = format!("{}: {e}", path.display());
                 self.message(&text);
-                Err(text)
+                return Err(text);
             }
         }
+        self.tabs.push(tab);
+        // macOS: the Dock icon's menu and Recent Items list it too.
+        note_native_recent(&path);
+        self.recents.add(path);
+        self.relabel();
+        let index = self.tabs.len() - 1;
+        self.activate(index);
+        self.persist();
+        Ok(index)
     }
 
     /// Opens what was dropped on the window: the first line, a path or a `file:` URL. Core's link
@@ -1263,41 +1296,16 @@ impl Workspace {
         self.labels = tab_labels(&paths);
     }
 
-    /// Reads a lazily restored tab. A file that is gone gets a page saying so, as the original did.
+    /// Reads a lazily restored tab (on a worker in a window). A file that is gone gets a page
+    /// saying so, as the original did.
     fn load(&mut self, index: usize) {
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if tab.doc.is_some() {
+        if tab.doc.is_some() || tab.pending.is_some() {
             return;
         }
-        match read_stable(&tab.path) {
-            Ok(loaded) => {
-                let folder_open = self.session.folder.is_some();
-                let document =
-                    notes::parse_document(&self.notes, folder_open, &tab.path, &loaded.bytes);
-                // A tab restored from the session, or one whose document was dropped while it
-                // was idle: where the reader left the file is among the session's places.
-                let place = self.session.places.get(&tab.path);
-                if let Some(place) = place.and_then(ReadingPlace::from_setting) {
-                    tab.keep = Some(place.resolve(&document));
-                }
-                tab.missing = false;
-                tab.set_document(document, loaded.stamp);
-            }
-            Err(e) => {
-                let now = stamp(&tab.path);
-                let missing = now == FileStamp::Missing;
-                let why = if missing {
-                    strings::FILE_NOT_FOUND.to_string()
-                } else {
-                    e.to_string()
-                };
-                let text = format!("# {}\n\n{why}\n", file_name(&tab.path));
-                tab.missing = missing;
-                tab.set_document(parse_bytes(text.as_bytes()), now);
-            }
-        }
+        self.start_load(index, load::Kind::Load);
     }
 
     /// Unloads the documents of tabs left more than `idle` ago (PLAN: model dropped after 60 s), so
@@ -1309,7 +1317,8 @@ impl Workspace {
             let stale = tab
                 .left_at
                 .is_some_and(|t| now.saturating_duration_since(t) >= idle);
-            if Some(i) != self.active && stale && tab.doc.is_some() && !tab.missing && !tab.live {
+            let idle = tab.doc.is_some() && tab.pending.is_none() && !tab.missing && !tab.live;
+            if Some(i) != self.active && stale && idle {
                 tab.doc = None;
                 tab.view = None;
                 tab.details.clear();
@@ -1378,6 +1387,11 @@ impl Workspace {
         let mut changed = false;
         for index in 0..self.tabs.len() {
             let tab = &mut self.tabs[index];
+            // Being read: the file is looked at again when that read arrives.
+            if let Some(pending) = tab.pending.as_mut() {
+                pending.mark_stale();
+                continue;
+            }
             if tab.doc.is_none() {
                 continue;
             }
@@ -1429,39 +1443,39 @@ impl Workspace {
             self.dirty = true;
             return true;
         }
-        let loaded = match read_stable(&tab.path) {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                let text = if stamp(&tab.path) == FileStamp::Missing {
-                    tab.stamp = FileStamp::Missing;
-                    tab.missing = true;
-                    strings::FILE_DELETED.to_string()
-                } else {
-                    format!("{}: {e}", tab.path.display())
-                };
-                if manual || self.active == Some(index) {
-                    self.message(&text);
-                }
-                self.dirty = true;
-                return false;
-            }
-        };
-        // Whatever ends a live state reads the file; nothing else does.
-        self.install(index, &loaded.bytes, loaded.stamp, manual, false);
-        true
+        // Whatever ends a live state reads the file; nothing else does. In a window the read is
+        // on a worker, and a newer reload replaces one under way.
+        self.start_load(index, load::Kind::Reload { manual })
     }
 
     /// Makes `bytes` the text of tab `index`, keeping the reader's place as a reload does. `stamp`
     /// is what the file looked like; `live` is text from the editor, which says nothing aloud.
     fn install(&mut self, index: usize, bytes: &[u8], stamp: FileStamp, manual: bool, live: bool) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let folder_open = self.session.folder.is_some();
+        let document = notes::parse_document(&self.notes, folder_open, &tab.path, bytes);
+        self.install_document(index, document, bytes, stamp, manual, live);
+    }
+
+    /// [`install`](Self::install) of a document already parsed from `bytes` (on the load
+    /// worker).
+    fn install_document(
+        &mut self,
+        index: usize,
+        document: Document,
+        bytes: &[u8],
+        stamp: FileStamp,
+        manual: bool,
+        live: bool,
+    ) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         let active = self.active == Some(index);
         let height = self.viewport.map_or(0.0, |v| v.height as f32);
         tab.drop_view(self.renderer.page_layout(), height);
-        let folder_open = self.session.folder.is_some();
-        let document = notes::parse_document(&self.notes, folder_open, &tab.path, bytes);
         let mut current = None;
         if let Some(old) = tab.doc.as_ref() {
             let remap = Remap::new(old, &document);
@@ -1532,8 +1546,13 @@ impl Workspace {
         let index = self
             .active
             .ok_or_else(|| strings::NOTHING_TO_PRESENT.to_string())?;
-        self.load(index);
-        let tab = &mut self.tabs[index];
+        // The slides are made from the text now: it is read in-line if it is still on its way.
+        // A file opened just now that cannot be read after all closes its tab.
+        let path = self.tabs[index].path.clone();
+        self.load_now(index);
+        let tab = (self.tabs.get_mut(index))
+            .filter(|t| t.path == path)
+            .ok_or_else(|| strings::NOTHING_TO_PRESENT.to_string())?;
         if tab.source.is_none() {
             let loaded = read_stable(&tab.path).map_err(|e| e.to_string())?;
             tab.source = Some(mdview::files::decode(&loaded.bytes).0.into_owned());
@@ -2713,6 +2732,11 @@ impl Workspace {
                     jump(Jump::Block(block), margin, &mut tab.scroll, &mut moved);
                 }
             }
+            Some(Reveal::Line(at)) => {
+                if let Some(target) = line_target(doc, at) {
+                    jump(target, margin, &mut tab.scroll, &mut moved);
+                }
+            }
             Some(Reveal::Range(from, to)) => {
                 let rects = self.renderer.selection_rects(doc, &view.options, from, to);
                 if !moved && let Some(top) = self.renderer.top() {
@@ -2894,21 +2918,18 @@ impl Workspace {
     }
 
     fn jump_to_line(&mut self, at: SourcePlace, min_move: f32) -> bool {
-        let Some(doc) = self.active_document() else {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
             return false;
         };
-        let Some(block) = doc.block_at_line(at.line) else {
+        let Some(doc) = tab.doc.as_ref() else {
+            // Still being read: the page goes to the line when it is there.
+            if tab.pending.is_some() {
+                tab.reveal = Some(Reveal::Line(at));
+            }
             return false;
         };
-        // The text written at that line of the block, when it has any; a rule has none.
-        // The page's line that holds it is one the layout already has: nothing is laid
-        // out for this that a jump to the block's start would not lay out.
-        let text = doc.blocks[block as usize].text;
-        let target = if text.is_empty() {
-            Jump::Block(block)
-        } else {
-            let col = at.column.map_or(0, |c| c.saturating_sub(1));
-            Jump::Text(doc.text_at_line(at.line, col).unwrap_or(text.start))
+        let Some(target) = line_target(doc, at) else {
+            return false;
         };
         self.jump(target, min_move)
     }
@@ -3584,7 +3605,12 @@ impl Workspace {
     /// returns to where the reader was.
     pub fn open_search_result(&mut self, path: &Path, query: &str, line: u32) -> bool {
         let from = self.place();
-        if self.open(path).is_err() {
+        let Ok(index) = self.open(path) else {
+            return false;
+        };
+        // The find runs on the document: read it now.
+        self.load_now(index);
+        if self.active != Some(index) {
             return false;
         }
         self.find_set_at_line(query, line);
@@ -4257,6 +4283,21 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     } else {
         a == b
     }
+}
+
+/// Where a jump to a line of the file `doc` was read from goes: the text written at that line
+/// of its block, when it has any (a rule has none). The page's line that holds it is one the
+/// layout already has: nothing is laid out for this that a jump to the block's start would not
+/// lay out.
+fn line_target(doc: &Document, at: SourcePlace) -> Option<Jump> {
+    let block = doc.block_at_line(at.line)?;
+    let text = doc.blocks[block as usize].text;
+    Some(if text.is_empty() {
+        Jump::Block(block)
+    } else {
+        let col = at.column.map_or(0, |c| c.saturating_sub(1));
+        Jump::Text(doc.text_at_line(at.line, col).unwrap_or(text.start))
+    })
 }
 
 fn file_name(path: &Path) -> String {
