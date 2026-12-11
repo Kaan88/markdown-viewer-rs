@@ -173,6 +173,25 @@ fn add_this_file_asks_the_first_time_then_writes_and_does_not_ask_again() {
     );
     assert!(status(&a).contains("is in Personal now"), "{}", status(&a));
     assert!(a.ws.library_ok());
+    // Its toast's "Open" opens the group's file in a tab.
+    let group = lib.join("Personal.md");
+    assert_eq!(
+        a.ws.status_line().and_then(|s| s.action.clone()),
+        Some(crate::workspace::NoteAction::Open(group.clone()))
+    );
+    a.compose();
+    let link = a.toast_placed[0].1.action.expect("the toast's link");
+    a.pointer_moved(link.cx(), link.cy());
+    a.left_press();
+    a.left_release();
+    a.compose();
+    assert!(
+        a.ws.active_tab()
+            .is_some_and(|t| mdshared_app::paths::same_path(t.path(), &group)),
+        "the group's file is open"
+    );
+    a.ws.open(&outside).unwrap();
+    a.compose();
     // It is listed now: adding it again says so and writes nothing.
     a.command(CommandId::LibraryAdd);
     a.compose();

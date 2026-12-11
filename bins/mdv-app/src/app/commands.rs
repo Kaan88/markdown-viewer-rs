@@ -258,12 +258,12 @@ impl App {
                     .strip_prefix(crate::workspace::WIKI_SCHEME)
                     .unwrap_or(&dest);
                 if platform::set_clipboard_text(dest) {
-                    self.ws.confirm("Link address copied");
+                    self.ws.confirm_done("Link address copied");
                 }
             }
             Act::CopySource(kind, text) => {
                 if platform::set_clipboard_text(&text) {
-                    self.ws.confirm(match kind {
+                    self.ws.confirm_done(match kind {
                         SourceKind::Formula => "Formula source copied",
                         SourceKind::Diagram => "Diagram source copied",
                     });
@@ -326,7 +326,7 @@ impl App {
         match self.ws.code_in_reach() {
             Some(text) => {
                 if crate::codebtn::to_clipboard(&text) {
-                    self.ws.confirm("Code copied");
+                    self.ws.confirm_done("Code copied");
                 }
             }
             None => self.ws.set_status("No code block in view"),
@@ -341,7 +341,7 @@ impl App {
                 .is_some_and(|html| platform::set_clipboard_html(&html, &text))
                 || platform::set_clipboard_text(&text))
         {
-            self.ws.confirm("Copied");
+            self.ws.confirm_done("Copied");
         }
     }
 
@@ -350,7 +350,7 @@ impl App {
         match self.ws.selected_markdown() {
             Ok(text) => {
                 if crate::codebtn::to_clipboard(&text) {
-                    self.ws.confirm("Copied");
+                    self.ws.confirm_done("Copied");
                 }
             }
             Err(message) => self.ws.set_status(message),
@@ -404,7 +404,7 @@ impl App {
             }
             C::CopyFilePath => {
                 if platform::set_clipboard_text(&path.display().to_string()) {
-                    self.ws.confirm("File path copied");
+                    self.ws.confirm_done("File path copied");
                 }
             }
             C::ShowInFileManager => {

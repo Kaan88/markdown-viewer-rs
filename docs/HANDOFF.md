@@ -129,6 +129,28 @@ could not keep what a link does beside it. The app runs its own frame loop over 
   were byte-identical to the previous commit's (`toast-*`, `toasts-stacking-*`,
   `toasts-short-*` included). Test `toast_tests::a_plain_toast_stands_where_the_bubble_stood`
   (scales 1, 1.25, 1.5; lifts whole and fractional).
+- **Then the glyphs and links.** `StatusLine` gains `glyph` and `action` (`NoteAction`):
+  `Workspace::confirm_done` puts the toolkit's `glyph::CHECK` before every copy's confirmation
+  ("Copied", "Code copied", "Link address copied", "Formula/Diagram source copied", "File path
+  copied", the crash report's); `Workspace::warn` puts `glyph::WARN` before "Could not open
+  <address>" and "Could not open the browser to print"; `Workspace::set_status_action` adds a
+  link: "Show in folder" after "Exported to <file>" (`platform::reveal_in_file_manager`) and
+  "Open" after "“<note>” is in <group> now." (opens the group's library file in a tab). Only a
+  toast that is there and has a link takes the pointer (`App::toast_at`: the link underlined
+  under it, a pointer cursor, the press its own); a toast of text alone lets presses and hover
+  through to the page, as before. A press on the link does it and the toast goes
+  (`App::toast_act`). No close button and no countdown: a toast still leaves of itself.
+  Shot flag `--toast-kind done|warn|export|library` for the last `--toast`.
+- **Tests** (`app/toast_tests.rs`, `library_tests`): a copy's tick (through the code block's
+  Copy, which a test runs without the clipboard); a refusal's warning; an export's link hovered,
+  pressed (the file is "shown", recorded in a test) and the toast gone, the press not reaching
+  the page; a plain toast letting the press through; the library note's "Open" opening the
+  group's file. Each fails with its change undone (checked, with the placement test against a
+  wrong `TOAST_BOTTOM`).
+- **Shots**: the existing toast shots are unchanged (their `--toast` is still a plain message);
+  new `toast-done-*`, `toast-warn-*`, `toast-export-*` and `toast-library-*`, light and dark,
+  looked at: the tick and the warning sign in the muted ink before the text, the link in the
+  accent after it.
 
 ## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
 

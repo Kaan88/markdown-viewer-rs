@@ -373,7 +373,7 @@ impl App {
             });
         if spawned.is_err() {
             self.exporting = false;
-            self.ws.set_status(FAILED_PRINT);
+            self.ws.warn(FAILED_PRINT);
         }
     }
 
@@ -387,7 +387,10 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.ws.set_status(&format!("Exported to {name}"));
+                self.ws.set_status_action(
+                    &format!("Exported to {name}"),
+                    NoteAction::ShowInFolder(path),
+                );
             }
             Progress::Printing => {
                 self.exporting = false;

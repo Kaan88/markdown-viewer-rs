@@ -236,6 +236,31 @@ pub struct StatusLine {
     /// Shown under the toasts still showing ([`Workspace::confirm`]) instead of in their place
     /// ([`Workspace::set_status`]).
     pub stack: bool,
+    /// A glyph of the toolkit's set before the text: a tick on a copy
+    /// ([`Workspace::confirm_done`]), a warning on a refusal ([`Workspace::warn`]).
+    pub glyph: Option<&'static str>,
+    /// A link after the text that acts on what the message is about
+    /// ([`Workspace::set_status_action`]).
+    pub action: Option<NoteAction>,
+}
+
+/// What the link of a toast does ([`StatusLine::action`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteAction {
+    /// Shows the file in the system's file manager: a file just exported.
+    ShowInFolder(PathBuf),
+    /// Opens the file in a tab: the library file a note was just added to.
+    Open(PathBuf),
+}
+
+impl NoteAction {
+    /// The link's words.
+    pub fn label(&self) -> &'static str {
+        match self {
+            NoteAction::ShowInFolder(_) => "Show in folder",
+            NoteAction::Open(_) => "Open",
+        }
+    }
 }
 
 /// Something to bring into view once the tab has a layout.
@@ -3962,6 +3987,30 @@ impl Workspace {
         }
     }
 
+    /// [`confirm`](Self::confirm) with a tick: something was copied.
+    pub fn confirm_done(&mut self, text: &str) {
+        self.confirm(text);
+        if let Some(s) = self.status.as_mut() {
+            s.glyph = Some(mdshared_ui::glyph::CHECK);
+        }
+    }
+
+    /// [`set_status`](Self::set_status) with a warning sign: something could not be done.
+    pub fn warn(&mut self, text: &str) {
+        self.message(text);
+        if let Some(s) = self.status.as_mut() {
+            s.glyph = Some(mdshared_ui::glyph::WARN);
+        }
+    }
+
+    /// [`set_status`](Self::set_status) with a link that does `action`.
+    pub fn set_status_action(&mut self, text: &str, action: NoteAction) {
+        self.message(text);
+        if let Some(s) = self.status.as_mut() {
+            s.action = Some(action);
+        }
+    }
+
     pub fn clear_status(&mut self) {
         if self.status.take().is_some() {
             self.dirty = true;
@@ -3981,6 +4030,8 @@ impl Workspace {
             text: text.to_string(),
             at: Instant::now(),
             stack: false,
+            glyph: None,
+            action: None,
         });
         self.dirty = true;
     }

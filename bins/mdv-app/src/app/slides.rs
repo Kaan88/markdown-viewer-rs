@@ -254,7 +254,7 @@ impl App {
                     || platform::set_clipboard_text(&text)
             })
         {
-            self.ws.confirm("Copied");
+            self.ws.confirm_done("Copied");
         }
     }
 

@@ -27,11 +27,11 @@ use crate::ui::{
     PopupKind, REGIONS, Region, Scroller, Side, Ui,
 };
 use crate::updater;
-use crate::workspace::{Click, LinkOutcome, StatusLine, ThemeChoice, Workspace};
+use crate::workspace::{Click, LinkOutcome, NoteAction, StatusLine, ThemeChoice, Workspace};
 use mdshared_app::sister::Request;
 use mdshared_ui::anim::{Animator, Id};
 use mdshared_ui::corners::Corners;
-use mdshared_ui::overlay::{RichToast, Toast};
+use mdshared_ui::overlay::{RichToast, Toast, ToastHit};
 use mdview::commands::CommandId as C;
 use mdview::watch::FileWatcher;
 use mdview_render::Bitmap;
@@ -373,6 +373,11 @@ struct App {
     toast_frame: Vec<(u64, Note, f32, f32)>,
     /// This frame's toasts as drawn: each one's key, its placed toast and its presence.
     toast_placed: Vec<(u64, RichToast, f32)>,
+    /// The toast and the part of it under the pointer, for a toast with a link.
+    toast_hover: Option<(u64, ToastHit)>,
+    /// What a toast's "Show in folder" would have shown, in a test.
+    #[cfg(test)]
+    revealed: Vec<PathBuf>,
     /// A shot part way through a motion: it moves whatever the setting and the system say.
     forced_motion: bool,
     /// The system's contrast theme as a test gives it; `None` reads the platform's answer. Only
@@ -518,6 +523,9 @@ impl App {
             toast_seen: None,
             toast_frame: Vec::new(),
             toast_placed: Vec::new(),
+            toast_hover: None,
+            #[cfg(test)]
+            revealed: Vec::new(),
             forced_motion: false,
             contrast: None,
             #[cfg(test)]
@@ -1244,6 +1252,7 @@ impl App {
                     )
                 })
                 .collect::<Vec<_>>(),
+            self.toast_hover,
             card.as_ref().map(crate::preview::Layout::key),
             self.ui.popup.as_ref().map(|p| {
                 (
@@ -1488,11 +1497,14 @@ impl App {
                 for (b, t) in &bubbles[..hints_before] {
                     draw_bubble(c.p, b, *t);
                 }
-                for (_, r, t) in &toasts {
+                for (key, r, t) in &toasts {
+                    let hover = (self.toast_hover)
+                        .filter(|(k, _)| k == key)
+                        .map(|(_, part)| part);
                     if *t >= 1.0 {
-                        r.draw(c.p, &pal, None);
+                        r.draw(c.p, &pal, hover);
                     } else {
-                        r.draw_presence(c.p, &pal, *t, None);
+                        r.draw_presence(c.p, &pal, *t, hover);
                     }
                 }
                 for (b, t) in &bubbles[hints_before..] {
@@ -2873,7 +2885,16 @@ fn shot(mut app: App, path: &Path) -> i32 {
     }
     let moving = early.or_else(|| app.args.motion_at.map(|ms| (start_moving(&mut app), ms)));
     if let Some(text) = last_toast {
-        app.ws.confirm(text);
+        let file = || PathBuf::from(text);
+        match app.args.toast_kind.as_deref() {
+            Some("done") => app.ws.confirm_done(text),
+            Some("warn") => app.ws.warn(text),
+            Some("export") => app
+                .ws
+                .set_status_action(text, NoteAction::ShowInFolder(file())),
+            Some("library") => app.ws.set_status_action(text, NoteAction::Open(file())),
+            _ => app.ws.confirm(text),
+        }
     }
     if flip.is_some() {
         app.key_named(KeyName::Space, None);
@@ -2973,19 +2994,29 @@ fn toast_y(rest: f32, lift: f32, scale: f32) -> f32 {
 /// (`Bubble::toast`, `Toast::place`), private there.
 const TOAST_BOTTOM: f32 = 28.0;
 
-/// A toast as the window shows it: the toolkit's `overlay::Toast`.
+/// A toast as the window shows it: the toolkit's `overlay::Toast` (its text, and a glyph or a
+/// link), and what its link does.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Note {
     pub toast: Toast,
+    pub action: Option<NoteAction>,
     /// Text alone: placed and drawn exactly as `Bubble::toast` is.
     plain: bool,
 }
 
 impl Note {
     fn of(s: &StatusLine) -> Note {
+        let mut toast = Toast::new(s.text.clone());
+        if let Some(g) = s.glyph {
+            toast = toast.glyph(g);
+        }
+        if let Some(a) = &s.action {
+            toast = toast.action(a.label());
+        }
         Note {
-            toast: Toast::new(s.text.clone()),
-            plain: true,
+            toast,
+            action: s.action.clone(),
+            plain: s.glyph.is_none() && s.action.is_none(),
         }
     }
 

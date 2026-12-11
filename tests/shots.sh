@@ -108,6 +108,16 @@ shot toasts-stacked-light --light --toast "Copied" --toast "Link copied" "$fx/sh
 # Three toasts in a short window: the one that would reach above the page is left out.
 shot toasts-short-light --light --size 520x220 --toast "Copied" --toast "Link copied" --toast "Code copied" "$fx/showcase.md"
 shot toasts-short-dark --dark --size 520x220 --toast "Copied" --toast "Link copied" --toast "Code copied" "$fx/showcase.md"
+# The toolkit's toast (overlay::Toast): a tick on a copy, a warning on a link that could not be
+# opened, and the link after an export ("Show in folder") and after adding to the library ("Open").
+shot toast-done-light --light --toast "Copied" --toast-kind done "$fx/showcase.md"
+shot toast-done-dark --dark --toast "Copied" --toast-kind done "$fx/showcase.md"
+shot toast-warn-light --light --toast "Could not open https://example.com/a-page" --toast-kind warn "$fx/showcase.md"
+shot toast-warn-dark --dark --toast "Could not open https://example.com/a-page" --toast-kind warn "$fx/showcase.md"
+shot toast-export-light --light --toast "Exported to showcase.html" --toast-kind export "$fx/showcase.md"
+shot toast-export-dark --dark --toast "Exported to showcase.html" --toast-kind export "$fx/showcase.md"
+shot toast-library-light --light --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
+shot toast-library-dark --dark --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
 
 # Every dialog.
 shot dialog-about-dark --dark --dialog about "$fx/showcase.md"

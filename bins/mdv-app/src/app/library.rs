@@ -157,7 +157,10 @@ impl App {
         match self.ui.notes.put(&p.file, &p.note) {
             Ok((title, group)) => {
                 self.ws.set_library_ok();
-                self.ws.set_status(&crate::notes::added(&title, &group));
+                self.ws.set_status_action(
+                    &crate::notes::added(&title, &group),
+                    NoteAction::Open(p.file),
+                );
             }
             Err(why) => self.ws.set_status(&why),
         }

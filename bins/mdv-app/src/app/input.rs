@@ -102,7 +102,17 @@ impl App {
         {
             self.wants_frame = true;
         }
-        let hit = if edge.is_some() || in_menu {
+        // A toast with a link takes the pointer over it; one of text alone lets it through.
+        let toast = if edge.is_some() || in_menu {
+            None
+        } else {
+            self.toast_at(x, y)
+        };
+        if toast != self.toast_hover {
+            self.toast_hover = toast;
+            self.wants_frame = true;
+        }
+        let hit = if edge.is_some() || in_menu || toast.is_some() {
             None
         } else {
             self.hit_at(x, y)
@@ -144,12 +154,54 @@ impl App {
                 _ => {}
             }
         }
+        if matches!(toast, Some((_, ToastHit::Action))) {
+            cursor = CursorIcon::Pointer;
+        }
         if link != self.ui.link_hint {
             self.ui.link_hint = link;
         }
         self.update_card(card);
         self.set_cursor(cursor);
         self.redraw();
+    }
+
+    /// The toast with a link under the point, and the part of it the point is on. Only a toast
+    /// that is there (not leaving) and has a link takes the pointer: one of text alone lets
+    /// presses and hover through to the page, as toasts always did.
+    pub(super) fn toast_at(&self, x: f32, y: f32) -> Option<(u64, ToastHit)> {
+        self.toast_placed.iter().find_map(|(key, placed, _)| {
+            let acts = (self.toasts.current()).any(|(k, n)| k == *key && n.action.is_some());
+            if !acts {
+                return None;
+            }
+            placed.hit(x, y).map(|part| (*key, part))
+        })
+    }
+
+    /// The link of toast `key` was clicked: the toast goes, and its action is done.
+    pub(super) fn toast_act(&mut self, key: u64) {
+        let Some(action) = (self.toasts.current())
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, n)| n.action.clone())
+        else {
+            return;
+        };
+        self.toasts.hide(key);
+        self.toast_hover = None;
+        match action {
+            NoteAction::ShowInFolder(path) => self.reveal(&path),
+            NoteAction::Open(path) => {
+                let _ = self.ws.open(&path);
+            }
+        }
+    }
+
+    /// Shows `path` in the system's file manager (a test records it instead).
+    fn reveal(&mut self, path: &Path) {
+        #[cfg(test)]
+        self.revealed.push(path.to_path_buf());
+        #[cfg(not(test))]
+        platform::reveal_in_file_manager(path);
     }
 
     /// The pointer is at `at` over `hit`: the tooltip waits for it to rest there (the owner's
@@ -424,6 +476,14 @@ impl App {
                 return;
             }
             self.ui.popup = None;
+            self.redraw();
+            return;
+        }
+        // A toast's link: the press is the toast's, and its link acts.
+        if let Some((key, part)) = self.toast_at(x, y) {
+            if part == ToastHit::Action {
+                self.toast_act(key);
+            }
             self.redraw();
             return;
         }
@@ -831,7 +891,7 @@ impl App {
         if let LinkOutcome::OpenUrl(url) = outcome
             && !platform::open_url(&url)
         {
-            self.ws.set_status(&format!("Could not open {url}"));
+            self.ws.warn(&format!("Could not open {url}"));
         }
     }
 
