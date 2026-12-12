@@ -2856,6 +2856,7 @@ impl Workspace {
 
     /// Scrolls to `y` device px, clamped. True if the offset changed.
     pub fn scroll_to(&mut self, y: f32) -> bool {
+        self.cancel_picture_activation();
         let laid_out = self.ensure_layout();
         let max = self.max_scroll();
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
@@ -2952,6 +2953,7 @@ impl Workspace {
         tab.keep = None;
         tab.follow_end = false;
         tab.scroll = top.round();
+        self.cancel_picture_activation();
         self.dirty = true;
         self.adopt();
         true
@@ -3398,7 +3400,7 @@ impl Workspace {
         };
         if let Some(press) = self.press.as_mut() {
             press.moved |= if press.image.is_some() {
-                hit.image != press.image
+                hit.image != press.image || selection != press.anchor
             } else {
                 hit.offset != a
             };
@@ -3410,14 +3412,24 @@ impl Workspace {
         true
     }
 
-    /// The button came up. A release where the press landed follows the link, footnote or
-    /// `<details>` under it, or clears the selection; after a drag the selection stays.
-    pub fn pointer_release(&mut self) -> Click {
+    /// The button came up at viewport point `x, y` in device pixels.
+    pub fn pointer_release(&mut self, x: f32, y: f32) -> Click {
         let Some(press) = self.press.take() else {
             return Click::Nothing;
         };
         if press.moved {
             return Click::Selected;
+        }
+        if let Some(image) = press.image {
+            let in_view = self
+                .viewport
+                .is_some_and(|v| x >= 0.0 && y >= 0.0 && x < v.width as f32 && y < v.height as f32);
+            if self.active_tab().and_then(|tab| tab.selection) != Some(press.anchor)
+                || !in_view
+                || self.hit(x, y).and_then(|hit| hit.image) != Some(image)
+            {
+                return Click::Selected;
+            }
         }
         if let Some(link) = press.link {
             self.clear_selection();
@@ -3456,8 +3468,16 @@ impl Workspace {
         Click::Deselected
     }
 
+    /// Lets the current drag finish selecting text without activating its picture.
+    pub(crate) fn cancel_picture_activation(&mut self) {
+        if let Some(press) = &mut self.press
+            && press.image.is_some()
+        {
+            press.moved = true;
+        }
+    }
+
     /// Drops a press without acting on it (the pointer left the window, focus was lost).
-    #[allow(dead_code)] // Workspace API the shell does not call yet.
     pub fn pointer_cancel(&mut self) {
         self.press = None;
     }
@@ -4756,7 +4776,7 @@ mod tests {
     fn click(ws: &mut Workspace, needle: &str) -> Click {
         let (x, y) = point_of(ws, needle);
         assert!(ws.pointer_press(x, y, 1));
-        ws.pointer_release()
+        ws.pointer_release(x, y)
     }
 
     #[test]
@@ -4977,7 +4997,7 @@ mod tests {
         assert!(!ws.scroll_by(100.0));
         assert!(ws.hit(10.0, 10.0).is_none());
         assert!(!ws.pointer_press(1.0, 1.0, 1));
-        assert_eq!(ws.pointer_release(), Click::Nothing);
+        assert_eq!(ws.pointer_release(1.0, 1.0), Click::Nothing);
         assert!(ws.selected_text().is_none());
         ws.find_set("x");
         assert_eq!(ws.find_counts().total, 0);
@@ -5956,19 +5976,19 @@ mod tests {
         let y = r.y + r.h / 2.0;
         assert!(ws.pointer_press(r.x + 1.0, y, 1));
         assert!(ws.pointer_drag(r.x + r.w - 1.0, y));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(r.x + r.w - 1.0, y), Click::Selected);
         assert_eq!(ws.selected_text().as_deref(), Some("bravo charlie"));
         assert_eq!(ws.selection_rects().len(), 1);
 
         // A plain click clears it.
         assert!(ws.pointer_press(r.x + 1.0, y, 1));
-        assert_eq!(ws.pointer_release(), Click::Deselected);
+        assert_eq!(ws.pointer_release(r.x + 1.0, y), Click::Deselected);
         assert!(!ws.has_selection());
 
         // A double click takes the word, a triple click the paragraph.
         let (x, y) = point_of(&mut ws, "charlie");
         assert!(ws.pointer_press(x, y, 2));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(x, y), Click::Selected);
         assert_eq!(ws.selected_text().as_deref(), Some("charlie"));
         assert!(ws.pointer_press(x, y, 3));
         assert_eq!(
@@ -5997,7 +6017,7 @@ mod tests {
         assert!(ws.selected_markdown().is_err());
         let (x, y) = point_of(&mut ws, "bravo");
         assert!(ws.pointer_press(x, y, 2));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(x, y), Click::Selected);
         assert_eq!(ws.selected_markdown().unwrap(), "alpha *bravo*\ncharlie");
         assert!(ws.select_all());
         assert_eq!(ws.selected_markdown().unwrap(), text.trim_end());
@@ -6533,7 +6553,7 @@ A line of text here.
         assert!(ws.hover(x, y).pointing);
         assert!(ws.pointer_press(x, y, 1));
         assert_eq!(
-            ws.pointer_release(),
+            ws.pointer_release(x, y),
             Click::Diagram("graph TD\n  A --> B".to_string())
         );
         // The page's own raster is there for the view, at twice the device scale.
@@ -6640,7 +6660,7 @@ A line of text here.
         assert_eq!(on.id, hit.id);
         assert!(ws.hover(cx, cy).pointing);
         assert!(ws.pointer_press(cx, cy, 1));
-        let Click::Picture(clicked) = ws.pointer_release() else {
+        let Click::Picture(clicked) = ws.pointer_release(cx, cy) else {
             panic!("a click on the picture names it");
         };
         assert_eq!(clicked.id, hit.id);

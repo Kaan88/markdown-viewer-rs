@@ -254,9 +254,14 @@ impl Workspace {
                 let Some(pending) = self.tabs[index].pending.as_ref() else {
                     continue;
                 };
-                #[cfg(test)]
-                tests::before_poll(&pending.job);
-                let read = match pending.job.finished() {
+                let finished = if let Some(read) = pending.job.take() {
+                    Some(Some(read))
+                } else {
+                    #[cfg(test)]
+                    tests::after_empty_poll(&pending.job);
+                    pending.job.finished()
+                };
+                let read = match finished {
                     Some(Some(read)) => read,
                     // Ended with no result (it panicked, in a build that does not abort): the
                     // tab must not wait for ever.
@@ -523,8 +528,8 @@ mod tests {
         static POLL_HOOK: std::cell::RefCell<PollHook> = const { std::cell::RefCell::new(None) };
     }
 
-    // The old poll ran this hook after its empty take, just before checking running().
-    pub(super) fn before_poll(job: &Job<Read>) {
+    // Finish the worker between the initially empty take and the completion check.
+    pub(super) fn after_empty_poll(job: &Job<Read>) {
         if let Some(f) = POLL_HOOK.with(|slot| slot.borrow_mut().take()) {
             f(job);
         }

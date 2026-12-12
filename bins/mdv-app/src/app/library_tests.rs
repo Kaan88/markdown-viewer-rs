@@ -668,6 +668,10 @@ fn a_rebuilt_note_cannot_be_pressed_through_the_old_frame() {
     // The hit rectangles still describe the frame that shows Beta at this position.
     a.pointer_moved(row.cx(), row.cy());
     a.left_press();
+    assert!(
+        a.notes_press_stamp.is_none(),
+        "the stale-frame guard accepted the press"
+    );
     a.left_release();
     assert_eq!(
         a.ws.tab_count(),
@@ -700,7 +704,14 @@ fn rapid_logged_opens_share_one_followup_times_scan() {
         "an open started a scan before the pending read was consumed"
     );
 
+    let alpha = lib.join("a/Alpha.md");
+    let now = std::time::SystemTime::now();
+    assert!(a.ui.notes.age(&alpha, now).is_none());
     a.woken(original);
+    assert!(
+        a.ui.notes.age(&alpha, now).is_some(),
+        "the completed scan's ages were discarded"
+    );
     assert_eq!(
         a.ui.notes.times_reads_started, 2,
         "one follow-up scan covers both writes"
@@ -716,6 +727,58 @@ fn rapid_logged_opens_share_one_followup_times_scan() {
         log.contains("a/Alpha.md") && log.contains("m/Mu.md"),
         "{log}"
     );
+}
+
+#[test]
+fn an_age_refresh_before_repaint_does_not_block_a_note_click() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("age-click");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    a.notes_choose_sort(Sort::Opened);
+    a.compose();
+    let alpha = row_of(&a, "Alpha note");
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Saved(
+        lib.join("a/Alpha.md"),
+    )));
+    click(&mut a, Hit::NotesRow(alpha));
+    assert!(
+        a.ws.active_tab()
+            .is_some_and(|tab| tab.path().ends_with("Alpha.md"))
+    );
+}
+
+#[test]
+fn an_age_refresh_during_a_manual_drag_does_not_block_the_drop() {
+    let (_, lib) = drag_library("age-drop");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let alpha = row_of(&a, "Alpha note");
+    let row = a.hit_rect(Hit::NotesRow(alpha)).unwrap();
+    a.pointer_moved(row.cx(), row.cy());
+    a.left_press();
+    a.pointer_moved(row.cx(), row.cy() + 50.0);
+    assert!(a.ui.notes_drag.is_dragging());
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Saved(
+        lib.join("a/Alpha.md"),
+    )));
+    a.compose();
+    a.left_release();
+    assert!(
+        std::fs::read_to_string(lib.join("zzz.md"))
+            .unwrap()
+            .contains("a/Alpha.md")
+    );
+}
+
+#[test]
+fn identical_log_refusals_stay_as_two_toasts() {
+    let mut a = app(&[]);
+    for _ in 0..2 {
+        a.woken(Wake::LibraryLog("The open could not be logged".into()));
+    }
+    a.compose();
+    assert_eq!(a.toasts.current().count(), 2);
 }
 
 #[test]
@@ -994,6 +1057,26 @@ fn a_source_removal_that_hides_the_entry_limit_does_not_write_the_destination() 
     assert_eq!(std::fs::read_to_string(&destination).unwrap(), before);
     assert_eq!(std::fs::read_to_string(&source).unwrap(), expanded);
     assert!(status(&a).contains("nothing was moved"), "{}", status(&a));
+}
+
+#[test]
+fn a_source_that_would_still_exceed_the_byte_limit_with_its_bom_is_not_copied() {
+    let (_, lib) = drag_library("drag-source-byte-limit");
+    let source = lib.join("aaa.md");
+    let destination = lib.join("zzz.md");
+    let before = std::fs::read(&destination).unwrap();
+    let mut edited = std::fs::read(&source).unwrap();
+    let line = b"- [Alpha note](<a/Alpha.md>)\n";
+    edited.resize(mdshared_app::library::MAX_FILE_BYTES + line.len() - 2, b'x');
+    edited.splice(..0, [0xef, 0xbb, 0xbf]);
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag_during(&mut a, "Alpha note", 50.0, || {
+        std::fs::write(&source, &edited).unwrap();
+    });
+    assert_eq!(std::fs::read(&destination).unwrap(), before);
+    assert!(std::fs::read(&source).unwrap() == edited);
+    assert!(status(&a).contains("too large"), "{}", status(&a));
 }
 
 #[test]

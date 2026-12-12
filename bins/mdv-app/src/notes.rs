@@ -123,16 +123,21 @@ fn library_text(file: &Path) -> Result<(String, bool), String> {
     Ok((text.into_owned(), bytes.starts_with(&[0xEF, 0xBB, 0xBF])))
 }
 
-/// Writes a library file's new text, with the byte order mark it had, through
-/// `files::replace`: a temporary name of its own beside the file, the file's permissions kept,
-/// and nothing left behind when it fails.
-fn write_library_text(file: &Path, text: &str, bom: bool) -> Result<(), String> {
+fn check_library_text_size(file: &Path, text: &str, bom: bool) -> Result<(), String> {
     if text.len() + if bom { 3 } else { 0 } > library::MAX_FILE_BYTES {
         return Err(format!(
             "{} would be too large for the library to read.",
             name_of(file)
         ));
     }
+    Ok(())
+}
+
+/// Writes a library file's new text, with the byte order mark it had, through
+/// `files::replace`: a temporary name of its own beside the file, the file's permissions kept,
+/// and nothing left behind when it fails.
+fn write_library_text(file: &Path, text: &str, bom: bool) -> Result<(), String> {
+    check_library_text_size(file, text, bom)?;
     let mut bytes = Vec::with_capacity(text.len() + 3);
     if bom {
         bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
@@ -344,6 +349,8 @@ pub struct Notes {
     pub pending: Option<Pending>,
     /// Raised by every change of what the face draws, for the region's signature.
     pub stamp: u64,
+    /// Changes only when a row index or its available actions may mean something else.
+    pub row_stamp: u64,
     /// The library's notes resolved as a tab holds a path, for the palette: made the first time
     /// the palette lists the library after a read ([`resolve_notes`](Self::resolve_notes)), so
     /// the palette asks the disk nothing as the reader types (audit 4, E5).
@@ -375,6 +382,7 @@ impl Notes {
             folded: HashSet::new(),
             pending: None,
             stamp: 0,
+            row_stamp: 0,
             keys: None,
             no_rows: NO_FOLDER,
         }
@@ -398,6 +406,7 @@ impl Notes {
         }
         self.keys = None;
         self.rows.clear();
+        self.row_stamp += 1;
         self.stamp += 1;
     }
 
@@ -414,6 +423,7 @@ impl Notes {
         }
         if self.on != on {
             self.on = on;
+            self.row_stamp += 1;
             self.stamp += 1;
         }
     }
@@ -426,7 +436,9 @@ impl Notes {
     pub fn load(&mut self) {
         self.available = self.dir.as_deref().is_some_and(Path::is_dir);
         self.library = self.dir.as_deref().map(library::read);
-        self.order = self.dir.as_deref().map(Order::read).unwrap_or_default();
+        let order = self.dir.as_deref().map(Order::read).unwrap_or_default();
+        self.row_stamp += u64::from(self.order.sort != order.sort);
+        self.order = order;
         self.start_times();
         self.rearrange();
         self.keys = None;
@@ -516,26 +528,24 @@ impl Notes {
             }
         }
         self.times_job = None;
-        if self.times_refresh_queued {
-            // The snapshot may predate a logged open. Read the latest state now that
-            // the previous worker has finished its scan.
-            return self.refresh_logged_times();
-        }
-        let Some(Some((dir, times))) = read else {
-            return false;
-        };
-        // The read was of this library: the folder may have changed while it ran.
-        if !self
-            .dir
-            .as_deref()
-            .is_some_and(|d| mdshared_app::paths::same_path(d, &dir))
+        let mut applied = false;
+        if let Some(Some((dir, times))) = read
+            && self
+                .dir
+                .as_deref()
+                .is_some_and(|d| mdshared_app::paths::same_path(d, &dir))
         {
-            return false;
+            self.times = times;
+            self.rearrange();
+            self.rebuild();
+            applied = true;
         }
-        self.times = times;
-        self.rearrange();
-        self.rebuild();
-        true
+        if self.times_refresh_queued {
+            // The snapshot already has useful ages and ordering. Keep it visible while
+            // the follow-up scan picks up the newer log writes.
+            applied |= self.refresh_logged_times();
+        }
+        applied
     }
 
     /// The library in the sort chosen for it: the one the rows and the palette list.
@@ -572,11 +582,15 @@ impl Notes {
     }
 
     fn rebuild(&mut self) {
-        self.rows = self
+        let rows = self
             .arranged
             .as_ref()
             .map(|l| tree::rows(l, &self.folded))
             .unwrap_or_default();
+        if self.rows != rows {
+            self.rows = rows;
+            self.row_stamp += 1;
+        }
         self.stamp += 1;
     }
 
@@ -783,16 +797,18 @@ impl Notes {
             // The note as its own file has it on that line, so the move keeps the link as
             // it was written (the toolkit's F5): brackets, `%20`, a relative path out of
             // the folder, a backslash — none is rebuilt from the title and the path.
-            let (from_text, _) = library_text(file)?;
+            let (from_text, from_bom) = library_text(file)?;
             let Some(original) = source_line(&from_text, *line) else {
                 return Err(changed_under_you(file));
             };
-            source_without_note(&from_text, &dir, *line, path).map_err(|why| {
-                format!(
-                    "Could not remove the source line from {}, so nothing was moved. {why}",
-                    name_of(file)
-                )
-            })?;
+            source_without_note(&from_text, &dir, *line, path)
+                .and_then(|removed| check_library_text_size(file, &removed, from_bom))
+                .map_err(|why| {
+                    format!(
+                        "Could not remove the source line from {}, so nothing was moved. {why}",
+                        name_of(file)
+                    )
+                })?;
             let Some(written) = library::written_note(&from_text, *line) else {
                 return Err(changed_under_you(file));
             };
@@ -846,6 +862,7 @@ impl Notes {
             order.write(dir).map_err(|e| sort_not_kept(dir, &e))?;
         }
         self.order = order;
+        self.row_stamp += 1;
         self.rearrange();
         self.rebuild();
         Ok(())

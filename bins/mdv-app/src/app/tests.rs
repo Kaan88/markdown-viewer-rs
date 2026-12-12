@@ -4720,6 +4720,90 @@ fn queue_picture_click(a: &mut App) -> Instant {
 }
 
 #[test]
+fn a_picture_drag_that_changes_selection_within_click_slop_keeps_it() {
+    let mut a = app(&["list-pictures.md"]);
+    let page = a.hit_rect(Hit::Page).unwrap();
+    let mut pair = None;
+    'rows: for y in (page.y as u32 + 8..page.bottom() as u32 - 8).step_by(5) {
+        for x in page.x as u32 + 8..page.right() as u32 - 8 {
+            let (x, y) = (x as f32, y as f32);
+            let (_, px, py) = a.page_point(x, y);
+            if let (Some(left), Some(right)) = (a.ws.hit(px, py), a.ws.hit(px + 3.0, py))
+                && left.image.is_some_and(|image| image.capped)
+                && left.image == right.image
+                && left.offset != right.offset
+            {
+                pair = Some((x, y));
+                break 'rows;
+            }
+        }
+    }
+    let (x, y) = pair.expect("the picture has a text-offset boundary");
+    a.pointer_moved(x, y);
+    a.left_press();
+    a.pointer_moved(x + 3.0, y);
+    let selected = a.ws.selection().expect("the drag selected text");
+    a.left_release();
+    a.timers(Instant::now() + platform::double_click_time());
+    assert_eq!(a.ws.selection(), Some(selected));
+    assert!(a.ui.zoom.is_none());
+}
+
+#[test]
+fn page_navigation_cancels_a_held_picture_even_when_it_returns_to_the_same_hit() {
+    let mut a = app(&["list-pictures.md"]);
+    a.size = (1280, 500);
+    a.compose();
+    let ((x, y), _) = picture_points_with_the_same_text_offset(&mut a);
+    a.pointer_moved(x, y);
+    a.left_press();
+    a.key_named(KeyName::PageDown, None);
+    assert!(a.ws.scroll() > 0.0);
+    a.key_named(KeyName::PageUp, None);
+    assert_eq!(a.ws.scroll(), 0.0);
+    a.left_release();
+    a.timers(Instant::now() + platform::double_click_time());
+    assert!(
+        a.ui.zoom.is_none(),
+        "navigation left the old activation armed"
+    );
+}
+
+#[test]
+fn a_picture_release_checks_the_current_hit_without_a_drag_event() {
+    let mut a = app(&["list-pictures.md"]);
+    let ((x, y), _) = picture_points_with_the_same_text_offset(&mut a);
+    a.pointer_moved(x, y);
+    a.left_press();
+    let page = a.hit_rect(Hit::Page).unwrap();
+    a.ui.mouse = (page.cx(), page.y + 12.0);
+    let (_, px, py) = a.page_point(a.ui.mouse.0, a.ui.mouse.1);
+    assert!(a.ws.hit(px, py).is_none_or(|hit| hit.image.is_none()));
+    a.left_release();
+    a.timers(Instant::now() + platform::double_click_time());
+    assert!(
+        a.ui.zoom.is_none(),
+        "the release opened the picture from the press"
+    );
+}
+
+#[test]
+fn same_file_editor_navigation_cancels_pending_picture_zoom() {
+    let mut a = app(&["list-pictures.md"]);
+    a.size = (1280, 500);
+    a.compose();
+    let due = queue_picture_click(&mut a);
+    a.handed_over(vec![Request {
+        follow: true,
+        line: Some(13),
+        ..Request::new(fixture("list-pictures.md"))
+    }]);
+    assert!(a.ws.scroll() > 0.0, "the editor moved the page");
+    a.timers(due);
+    assert!(a.ui.zoom.is_none());
+}
+
+#[test]
 fn scrolling_cancels_a_pending_picture_click() {
     let mut a = app(&["list-pictures.md"]);
     a.size = (1280, 500);

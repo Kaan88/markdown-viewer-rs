@@ -985,6 +985,8 @@ impl App {
                     self.editor_asked(request.path.clone(), None);
                 }
                 if opened && let Some(at) = SourcePlace::of(request) {
+                    self.picture_click = None;
+                    self.ws.cancel_picture_activation();
                     self.ws.scroll_to_line(at);
                 }
             }
@@ -992,7 +994,15 @@ impl App {
         if let Some(request) = follow
             && let Some(at) = SourcePlace::of(request)
         {
-            self.ws.follow(&request.path, at);
+            let moved = self.ws.follow(&request.path, at);
+            if moved
+                || (self.picture_click.is_some()
+                    && self.ws.active_tab().is_some_and(|tab| {
+                        mdshared_app::paths::same_path(tab.path(), &request.path)
+                    }))
+            {
+                self.picture_click = None;
+            }
         }
         if let Some(request) = requests.iter().rev().find(|r| r.place.is_some())
             && let Some(rect) = request.place

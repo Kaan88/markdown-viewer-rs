@@ -638,10 +638,10 @@ impl App {
             }
             Hit::DlgCard => {}
             Hit::NotesRow(i) => {
-                if self.notes_drawn_stamp != self.ui.notes.stamp {
+                if self.notes_drawn_stamp != self.ui.notes.row_stamp {
                     return;
                 }
-                self.notes_press_stamp = Some(self.notes_drawn_stamp);
+                self.notes_press_stamp = Some(self.ui.notes.row_stamp);
                 // The Manual sort allows a held row to become a drag.
                 if self.ui.notes.can_drag(i)
                     && let Some(held) = self.ui.notes.held(i)
@@ -667,7 +667,7 @@ impl App {
         if self
             .notes_press_stamp
             .take()
-            .is_some_and(|stamp| stamp != self.ui.notes.stamp)
+            .is_some_and(|stamp| stamp != self.ui.notes.row_stamp)
         {
             self.ui.pressed = None;
             self.ui.notes_drag.cancel();
@@ -715,7 +715,8 @@ impl App {
                     .set_pane_widths(panes.files_w as u32, panes.outline_w as u32);
             }
             if drag == Drag::Select {
-                let click = self.ws.pointer_release();
+                let (_, px, py) = self.page_point(x, y);
+                let click = self.ws.pointer_release(px, py);
                 self.handle_click(click);
             }
             if drag == Drag::FindSelect {

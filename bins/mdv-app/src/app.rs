@@ -1483,7 +1483,7 @@ impl App {
                     Region::Files => {
                         self.anim.group(crate::motion::FILES);
                         panes::draw_files(&mut c, &mut self.anim, &self.ws, &mut self.ui, rect);
-                        self.notes_drawn_stamp = self.ui.notes.stamp;
+                        self.notes_drawn_stamp = self.ui.notes.row_stamp;
                         self.anim.ungroup();
                         files_drawn = true;
                     }

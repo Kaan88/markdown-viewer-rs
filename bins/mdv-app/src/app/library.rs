@@ -133,7 +133,8 @@ impl App {
         if let (Some(line), Some(until)) =
             (self.ws.status_line().cloned(), self.ws.status_expires())
         {
-            self.show_toast(Note::of(&line), until, true);
+            // Each refusal describes a separate attempted write, even if the text matches.
+            self.toasts.push(Note::of(&line), Some(until));
             self.toast_seen = Some(line);
         }
         self.redraw();
