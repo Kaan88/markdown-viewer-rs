@@ -254,11 +254,18 @@ impl Workspace {
                 let Some(pending) = self.tabs[index].pending.as_ref() else {
                     continue;
                 };
-                let read = match pending.job.take() {
-                    Some(read) => read,
+                let finished = if let Some(read) = pending.job.take() {
+                    Some(Some(read))
+                } else {
+                    #[cfg(test)]
+                    tests::after_empty_poll(&pending.job);
+                    pending.job.finished()
+                };
+                let read = match finished {
+                    Some(Some(read)) => read,
                     // Ended with no result (it panicked, in a build that does not abort): the
                     // tab must not wait for ever.
-                    None if !pending.job.running() => Read::Failed {
+                    Some(None) => Read::Failed {
                         error: LoadError::Io("The file could not be read".to_string()),
                         now: FileStamp::Missing,
                     },
@@ -516,6 +523,18 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
+    type PollHook = Option<Box<dyn FnOnce(&Job<Read>)>>;
+    thread_local! {
+        static POLL_HOOK: std::cell::RefCell<PollHook> = const { std::cell::RefCell::new(None) };
+    }
+
+    // Finish the worker between the initially empty take and the completion check.
+    pub(super) fn after_empty_poll(job: &Job<Read>) {
+        if let Some(f) = POLL_HOOK.with(|slot| slot.borrow_mut().take()) {
+            f(job);
+        }
+    }
+
     static NEXT: AtomicU32 = AtomicU32::new(0);
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -599,6 +618,31 @@ mod tests {
         assert!(text(&ws).contains("Its text."));
         assert!(ws.paint(800, 600, 1.0).is_some());
         assert!(ws.recents().iter().any(|p| p == &path));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_open_finishing_during_the_poll_keeps_its_tab_and_document() {
+        let dir = temp_dir("poll-race");
+        let path = write(&dir, "arrives.md", "# Arrives during the poll\n");
+        let mut ws = workspace();
+        let gate = ws.hold_loads();
+        ws.open(&path).unwrap();
+        gate.wait_held(1);
+        assert!(!ws.take_loads());
+        POLL_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |job| {
+                gate.release(1);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while job.running() {
+                    assert!(Instant::now() < deadline, "the read did not finish");
+                    std::thread::yield_now();
+                }
+            }));
+        });
+        assert!(ws.take_loads());
+        assert_eq!(ws.tab_count(), 1, "a successful read must keep the tab");
+        assert!(text(&ws).contains("Arrives during the poll"));
         _ = std::fs::remove_dir_all(&dir);
     }
 

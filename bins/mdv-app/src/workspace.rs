@@ -42,8 +42,8 @@ use mdview_core::links::{LinkAction, classify_link};
 use mdview_core::model::{BlockKind, NONE, ScrollPos};
 use mdview_core::{Document, parse_bytes, tasks};
 use mdview_render::{
-    DARK, DocumentRenderer, Frame, Hit, Jump, LIGHT, Options, PageLayout, Rect, RemoteState,
-    Source, SourceKind, Theme,
+    DARK, DecodedImage, DocumentRenderer, Frame, Hit, ImageHit, Jump, LIGHT, Options, PageLayout,
+    Rect, RemoteState, Source, SourceKind, Theme,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -140,6 +140,9 @@ pub enum Click {
     Task(TaskClick),
     /// A click on a rendered Mermaid diagram: its source, for the zoom view.
     Diagram(String),
+    /// A click on a picture the page drew: the picture, for the zoom view (the list-picture
+    /// cap draws a wide one smaller than its file, so the zoom is the way to see it whole).
+    Picture(ImageHit),
 }
 
 /// What a click on a task-list box came to.
@@ -159,7 +162,7 @@ pub enum TaskClick {
 pub struct Hover {
     /// The link's destination as written.
     pub link: Option<String>,
-    /// A link, footnote mark or `<details>` summary: show the pointing hand.
+    /// A link, footnote mark, `<details>` summary or picture: show the pointing hand.
     pub pointing: bool,
     /// The pointer is on a line of text: show the text cursor. Off it (a margin, the gap
     /// between blocks, a picture) the arrow stays.
@@ -595,6 +598,10 @@ struct Press {
     task: Option<u32>,
     /// The rendered formula or diagram the press landed on.
     source: Option<Source>,
+    /// The picture the press landed on (a picture drawn inline in its line, or one floated
+    /// to a side of its paragraph), with whether the list-picture cap drew it smaller.
+    image: Option<ImageHit>,
+    point: (f32, f32),
     moved: bool,
 }
 
@@ -687,13 +694,19 @@ impl Workspace {
     fn starting(saved: Session, session_path: Option<PathBuf>, background: bool) -> Workspace {
         #[cfg(test)]
         crate::test_engine::require_engine();
+        // Pictures inside list items draw no wider than the item's text, at most 400 px
+        // (the toolkit's list pictures): a screenshot pasted under a bullet no longer
+        // fills the item. A smaller picture, a top-level picture, a diagram, a formula
+        // and a floated picture draw as they did.
+        let mut renderer = DocumentRenderer::new();
+        renderer.set_list_picture_cap(true);
         let mut ws = Workspace {
             back: Vec::new(),
             forward: Vec::new(),
             tabs: Vec::new(),
             labels: Vec::new(),
             active: None,
-            renderer: DocumentRenderer::new(),
+            renderer,
             recents: saved.recent.clone(),
             choice: saved.theme,
             system_dark: false,
@@ -2417,10 +2430,7 @@ impl Workspace {
             return;
         }
         for url in remote_urls(doc) {
-            self.renderer.set_remote(&url, RemoteState::Blocked);
-            if !self.held.contains(&url) {
-                self.held.push(url);
-            }
+            self.hold_remote(&url);
         }
     }
 
@@ -2548,12 +2558,16 @@ impl Workspace {
             return;
         }
         for url in asked {
-            self.renderer.set_remote(&url, RemoteState::Blocked);
-            if !self.held.contains(&url) {
-                self.held.push(url);
-            }
+            self.hold_remote(&url);
         }
         self.dirty = true;
+    }
+
+    fn hold_remote(&mut self, url: &str) {
+        self.dirty |= self.renderer.set_remote(url, RemoteState::Blocked);
+        if !self.held.iter().any(|held| held == url) {
+            self.held.push(url.to_owned());
+        }
     }
 
     /// Asks the fetcher for one URL and tells the page where it stands.
@@ -2579,8 +2593,19 @@ impl Workspace {
         let Some(fetcher) = &self.fetcher else {
             return;
         };
+        let fetched = fetcher.request(url);
+        // A download can finish for a different tab. Keep its bytes in the fetcher and
+        // leave any current tab that blocked this URL on its placeholder.
+        if !self.session.remote_images
+            && self.active_tab().is_some_and(|tab| {
+                !tab.remote.allowed && tab.doc.as_ref().is_some_and(|doc| names_image(doc, url))
+            })
+        {
+            self.hold_remote(url);
+            return;
+        }
         let scale = self.remote_scale.max(0.25);
-        let changed = match fetcher.request(url) {
+        let changed = match fetched {
             Fetched::Ready(bytes) => {
                 let svg = bytes.starts_with(b"<") || bytes.starts_with(b"\xEF\xBB\xBF<");
                 if svg && !self.remote_svgs.iter().any(|u| u == url) {
@@ -2831,6 +2856,7 @@ impl Workspace {
 
     /// Scrolls to `y` device px, clamped. True if the offset changed.
     pub fn scroll_to(&mut self, y: f32) -> bool {
+        self.cancel_picture_activation();
         let laid_out = self.ensure_layout();
         let max = self.max_scroll();
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
@@ -2927,6 +2953,7 @@ impl Workspace {
         tab.keep = None;
         tab.follow_end = false;
         tab.scroll = top.round();
+        self.cancel_picture_activation();
         self.dirty = true;
         self.adopt();
         true
@@ -3054,7 +3081,8 @@ impl Workspace {
                 || hit.footnote.is_some()
                 || hit.details.is_some()
                 || hit.task.is_some()
-                || hit.source.is_some_and(|s| s.kind == SourceKind::Diagram),
+                || hit.source.is_some_and(|s| s.kind == SourceKind::Diagram)
+                || hit.image.is_some(),
             text: hit.on_text,
             code: hit.code.map(|c| c.start),
             preview: self.preview_target(&hit),
@@ -3233,12 +3261,61 @@ impl Workspace {
     }
 
     /// The raster of a Mermaid diagram at the page's scale and theme, for the zoom view.
-    pub fn diagram_raster(
-        &mut self,
-        source: &str,
-    ) -> Option<std::rc::Rc<mdview_render::DecodedImage>> {
+    pub fn diagram_raster(&mut self, source: &str) -> Option<std::rc::Rc<DecodedImage>> {
         self.ensure_layout();
         self.renderer.diagram_raster(source)
+    }
+
+    /// The decoded pixels of the picture a [`Hit::image`] names, whole: full size, as the
+    /// file decoded, whatever box the page drew it in — what the zoom view shows when the
+    /// reader clicks a picture. `None` when the pixels are not to be had (a remote picture
+    /// gone, or one that has not arrived).
+    pub fn image_pixels(&mut self, id: u32) -> Option<std::rc::Rc<DecodedImage>> {
+        self.ensure_layout();
+        self.renderer.image_pixels(id)
+    }
+
+    /// The `n`-th (from 1) picture drawn on the showing page, found by walking it for the
+    /// hits that name one: what `--zoom-picture` opens. `None` when the page shows fewer
+    /// pictures than `n`.
+    pub fn nth_picture_hit(&mut self, n: usize) -> Option<ImageHit> {
+        let viewport = self.viewport.as_ref()?;
+        let (w, h) = (viewport.width, viewport.height);
+        const STEP_X: u32 = 4;
+        let mut previous: Vec<(ImageHit, u32, u32)> = Vec::new();
+        let mut row: Vec<(ImageHit, u32, u32)> = Vec::new();
+        let mut count = 0;
+        for y in (2..h).step_by(3) {
+            for x in (2..w).step_by(STEP_X as usize) {
+                let Some(image) = self.hit(x as f32, y as f32).and_then(|hit| hit.image) else {
+                    continue;
+                };
+                if let Some((last, _, end)) = row.last_mut()
+                    && *last == image
+                    && *end + STEP_X == x
+                {
+                    *end = x;
+                } else {
+                    row.push((image, x, x));
+                }
+            }
+            for &(image, start, end) in &row {
+                // The same store id can appear in more than one box. Overlap on the
+                // preceding scanline identifies a box we already counted.
+                if !previous
+                    .iter()
+                    .any(|&(prior, a, b)| prior == image && a <= end && start <= b)
+                {
+                    count += 1;
+                    if count == n {
+                        return Some(image);
+                    }
+                }
+            }
+            std::mem::swap(&mut row, &mut previous);
+            row.clear();
+        }
+        None
     }
 
     /// The destination of link `index` in the active document, as written; a wiki-link's
@@ -3281,6 +3358,8 @@ impl Workspace {
             details: hit.details.filter(|_| !multi),
             task: hit.task.filter(|_| !multi),
             source: hit.source.filter(|_| !multi),
+            image: hit.image.filter(|_| !multi),
+            point: (x, y),
             moved: multi,
         });
         self.dirty = true;
@@ -3293,6 +3372,18 @@ impl Workspace {
         let Some(press) = self.press else {
             return false;
         };
+        let Some(viewport) = self.viewport else {
+            return false;
+        };
+        if press.image.is_some()
+            && let Some(held) = &mut self.press
+        {
+            let slop = viewport.scale * crate::app::CLICK_SLOP;
+            held.moved |= (x - press.point.0).abs() > slop || (y - press.point.1).abs() > slop;
+        }
+        // Clip the text hit to the page only after measuring the physical drag.
+        let x = x.clamp(0.0, viewport.width.saturating_sub(1) as f32);
+        let y = y.clamp(0.0, viewport.height.saturating_sub(1) as f32);
         let Some(hit) = self.hit(x, y) else {
             return false;
         };
@@ -3308,7 +3399,11 @@ impl Workspace {
             (a, b)
         };
         if let Some(press) = self.press.as_mut() {
-            press.moved |= hit.offset != a;
+            press.moved |= if press.image.is_some() {
+                hit.image != press.image || selection != press.anchor
+            } else {
+                hit.offset != a
+            };
         }
         if tab.selection != Some(selection) {
             tab.selection = Some(selection);
@@ -3317,14 +3412,24 @@ impl Workspace {
         true
     }
 
-    /// The button came up. A release where the press landed follows the link, footnote or
-    /// `<details>` under it, or clears the selection; after a drag the selection stays.
-    pub fn pointer_release(&mut self) -> Click {
+    /// The button came up at viewport point `x, y` in device pixels.
+    pub fn pointer_release(&mut self, x: f32, y: f32) -> Click {
         let Some(press) = self.press.take() else {
             return Click::Nothing;
         };
         if press.moved {
             return Click::Selected;
+        }
+        if let Some(image) = press.image {
+            let in_view = self
+                .viewport
+                .is_some_and(|v| x >= 0.0 && y >= 0.0 && x < v.width as f32 && y < v.height as f32);
+            if self.active_tab().and_then(|tab| tab.selection) != Some(press.anchor)
+                || !in_view
+                || self.hit(x, y).and_then(|hit| hit.image) != Some(image)
+            {
+                return Click::Selected;
+            }
         }
         if let Some(link) = press.link {
             self.clear_selection();
@@ -3355,12 +3460,24 @@ impl Workspace {
                 return Click::Diagram(text);
             }
         }
+        if let Some(image) = press.image {
+            self.clear_selection();
+            return Click::Picture(image);
+        }
         self.clear_selection();
         Click::Deselected
     }
 
+    /// Lets the current drag finish selecting text without activating its picture.
+    pub(crate) fn cancel_picture_activation(&mut self) {
+        if let Some(press) = &mut self.press
+            && press.image.is_some()
+        {
+            press.moved = true;
+        }
+    }
+
     /// Drops a press without acting on it (the pointer left the window, focus was lost).
-    #[allow(dead_code)] // Workspace API the shell does not call yet.
     pub fn pointer_cancel(&mut self) {
         self.press = None;
     }
@@ -3552,6 +3669,7 @@ impl Workspace {
             return false;
         };
         tab.selection = Some((0, len));
+        self.pointer_cancel();
         self.dirty = true;
         true
     }
@@ -4543,6 +4661,43 @@ mod tests {
     /// images. A tab that may not load never draws an image another tab loaded, and allowing it
     /// shows the image from the cache without a new request.
     #[test]
+    fn a_late_remote_download_stays_hidden_on_a_blocked_tab_until_allowed() {
+        let (url, requests) = image_server();
+        let dir = temp_dir("late-remote");
+        let text = format!("Heading\n\nA picture ![red]({url}) here.\n");
+        let allowed = write(&dir, "allowed.md", &text);
+        let blocked = write(&dir, "blocked.md", &text);
+        let mut ws = workspace();
+        ws.set_local_images(true);
+        let allowed_tab = ws.open(&allowed).unwrap();
+        assert!(!shows_red(&mut ws), "the first tab is still blocked");
+        ws.allow_remote(false);
+        assert!(
+            ws.fetcher.is_some(),
+            "allowing the first tab started the fetch"
+        );
+        let blocked_tab = ws.open(&blocked).unwrap();
+        assert!(!shows_red(&mut ws));
+        finish_downloads(&mut ws);
+        assert_eq!(ws.remote_blocked(), 1);
+        assert!(
+            !shows_red(&mut ws),
+            "the completion painted into the blocked tab"
+        );
+        assert!(
+            ws.nth_picture_hit(1).is_none(),
+            "the blocked picture can be zoomed"
+        );
+        ws.activate(allowed_tab);
+        assert!(shows_red(&mut ws));
+        ws.activate(blocked_tab);
+        assert!(!shows_red(&mut ws));
+        ws.allow_remote(false);
+        assert!(shows_red(&mut ws));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn the_remote_bar_and_the_page_agree() {
         let (url, hits) = image_server();
         let dir = temp_dir("remote-bar");
@@ -4621,7 +4776,7 @@ mod tests {
     fn click(ws: &mut Workspace, needle: &str) -> Click {
         let (x, y) = point_of(ws, needle);
         assert!(ws.pointer_press(x, y, 1));
-        ws.pointer_release()
+        ws.pointer_release(x, y)
     }
 
     #[test]
@@ -4842,7 +4997,7 @@ mod tests {
         assert!(!ws.scroll_by(100.0));
         assert!(ws.hit(10.0, 10.0).is_none());
         assert!(!ws.pointer_press(1.0, 1.0, 1));
-        assert_eq!(ws.pointer_release(), Click::Nothing);
+        assert_eq!(ws.pointer_release(1.0, 1.0), Click::Nothing);
         assert!(ws.selected_text().is_none());
         ws.find_set("x");
         assert_eq!(ws.find_counts().total, 0);
@@ -5821,19 +5976,19 @@ mod tests {
         let y = r.y + r.h / 2.0;
         assert!(ws.pointer_press(r.x + 1.0, y, 1));
         assert!(ws.pointer_drag(r.x + r.w - 1.0, y));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(r.x + r.w - 1.0, y), Click::Selected);
         assert_eq!(ws.selected_text().as_deref(), Some("bravo charlie"));
         assert_eq!(ws.selection_rects().len(), 1);
 
         // A plain click clears it.
         assert!(ws.pointer_press(r.x + 1.0, y, 1));
-        assert_eq!(ws.pointer_release(), Click::Deselected);
+        assert_eq!(ws.pointer_release(r.x + 1.0, y), Click::Deselected);
         assert!(!ws.has_selection());
 
         // A double click takes the word, a triple click the paragraph.
         let (x, y) = point_of(&mut ws, "charlie");
         assert!(ws.pointer_press(x, y, 2));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(x, y), Click::Selected);
         assert_eq!(ws.selected_text().as_deref(), Some("charlie"));
         assert!(ws.pointer_press(x, y, 3));
         assert_eq!(
@@ -5862,7 +6017,7 @@ mod tests {
         assert!(ws.selected_markdown().is_err());
         let (x, y) = point_of(&mut ws, "bravo");
         assert!(ws.pointer_press(x, y, 2));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(x, y), Click::Selected);
         assert_eq!(ws.selected_markdown().unwrap(), "alpha *bravo*\ncharlie");
         assert!(ws.select_all());
         assert_eq!(ws.selected_markdown().unwrap(), text.trim_end());
@@ -6398,12 +6553,119 @@ A line of text here.
         assert!(ws.hover(x, y).pointing);
         assert!(ws.pointer_press(x, y, 1));
         assert_eq!(
-            ws.pointer_release(),
+            ws.pointer_release(x, y),
             Click::Diagram("graph TD\n  A --> B".to_string())
         );
         // The page's own raster is there for the view, at twice the device scale.
         let raster = ws.diagram_raster("graph TD\n  A --> B").expect("drawn");
         assert!(raster.width > 0 && raster.height > 0);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture inside a list item draws capped — no wider than the smaller of the item's
+    /// text and 400 px, its shape kept — and a click on it names the picture and gives the
+    /// file's pixels whole (the toolkit's list pictures, #366). The cap is mdview's opt-in:
+    /// with `set_list_picture_cap(true)` undone the box is the item's whole text width and
+    /// the click still names the picture (`capped: false`); with the click wiring undone the
+    /// release is not a `Click::Picture`.
+    #[test]
+    fn the_picture_shot_counts_each_occurrence_once_in_reading_order() {
+        let dir = temp_dir("picture-occurrences");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets");
+        for name in ["first.png", "second.png"] {
+            std::fs::copy(fixtures.join("badge.png"), dir.join(name)).unwrap();
+        }
+        let path = write(
+            &dir,
+            "pictures.md",
+            "Here ![first](first.png) and ![second](second.png) on one line.\n\nAgain ![first again](first.png) below.\n",
+        );
+        let mut ws = workspace();
+        ws.open(&path).unwrap();
+        ws.paint(1000, 650, 1.0).unwrap();
+        let first = ws.nth_picture_hit(1).unwrap().id;
+        let second = ws.nth_picture_hit(2).unwrap().id;
+        assert_ne!(first, second);
+        assert_eq!(ws.nth_picture_hit(3).unwrap().id, first);
+        assert!(
+            ws.nth_picture_hit(4).is_none(),
+            "a picture was counted twice"
+        );
+    }
+
+    #[test]
+    fn a_picture_in_a_list_item_is_drawn_capped_and_a_click_gives_it_whole() {
+        let dir = temp_dir("list-picture");
+        let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/wide.png");
+        std::fs::copy(&asset, dir.join("wide.png")).unwrap();
+        let path = write(
+            &dir,
+            "a.md",
+            "- A bullet with a screenshot under it:\n\n  ![The window, wide](wide.png)\n",
+        );
+        let mut ws = workspace();
+        ws.open(&path).unwrap();
+        ws.paint(800, 600, 1.0).unwrap();
+        let hit = ws
+            .nth_picture_hit(1)
+            .expect("the picture is drawn on the page");
+        assert!(hit.capped, "the cap drew it smaller than its file");
+
+        // A point on the picture, then its box by the hits that name it: walking out from
+        // the point ends where the box does, to the pixel.
+        let mut at = None;
+        'page: for y in (2..600).step_by(3) {
+            for x in (2..800).step_by(4) {
+                if ws.hit(x as f32, y as f32).and_then(|h| h.image).is_some() {
+                    at = Some((x as f32, y as f32));
+                    break 'page;
+                }
+            }
+        }
+        let (px, py) = at.expect("the picture is under some point");
+        let walk = |ws: &mut Workspace, from: (f32, f32), dx: f32, dy: f32| -> f32 {
+            let mut at = from;
+            while ws.hit(at.0 + dx, at.1 + dy).and_then(|h| h.image).is_some() {
+                at = (at.0 + dx, at.1 + dy);
+            }
+            if dx < 0.0 {
+                at.0
+            } else if dx > 0.0 {
+                at.0 + 1.0
+            } else if dy < 0.0 {
+                at.1
+            } else {
+                at.1 + 1.0
+            }
+        };
+        let left = walk(&mut ws, (px, py), -1.0, 0.0);
+        let right = walk(&mut ws, (px, py), 1.0, 0.0);
+        let w = right - left;
+        assert!(
+            (398.0..=402.0).contains(&w),
+            "the cap is 400 logical px at scale 1, the box is {w} px"
+        );
+        let top = walk(&mut ws, (px, py), 0.0, -1.0);
+        let bottom = walk(&mut ws, (px, py), 0.0, 1.0);
+        let h = bottom - top;
+        assert!(
+            (222.0..=228.0).contains(&h),
+            "1600x900 keeps its shape (225 at 400 wide), the box is {h} px"
+        );
+
+        // The pointer says it opens, and a click hands the picture over; the pixels are
+        // the file's, whole.
+        let (cx, cy) = (left + w / 2.0, top + h / 2.0);
+        let on = ws.hit(cx, cy).and_then(|h| h.image).expect("on the box");
+        assert_eq!(on.id, hit.id);
+        assert!(ws.hover(cx, cy).pointing);
+        assert!(ws.pointer_press(cx, cy, 1));
+        let Click::Picture(clicked) = ws.pointer_release(cx, cy) else {
+            panic!("a click on the picture names it");
+        };
+        assert_eq!(clicked.id, hit.id);
+        let whole = ws.image_pixels(clicked.id).expect("the file's pixels");
+        assert_eq!((whole.width, whole.height), (1600, 900));
         _ = std::fs::remove_dir_all(&dir);
     }
 
