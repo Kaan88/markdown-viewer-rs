@@ -34,8 +34,10 @@ fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
   smaller of its item's text and 400 logical px, aspect kept; a smaller picture, a
   top-level picture, a diagram, a formula and a floated picture draw as they did. In the
   reading view a single click on a picture the renderer reports opens its full-resolution
-  raster in the diagram zoom view. The window waits through the double-click interval,
-  yields to a second press or a drag, and cancels held input on a theme change.
+  raster in the diagram zoom view. The window waits through the double-click interval
+  and measures a drag before clipping to the viewport. Selecting all or changing the
+  theme cancels a held press. Scrolling, navigation and opening a dialog cancel a
+  click that was still waiting.
   A completed remote download can enter the fetch cache while the active tab keeps its
   placeholder. The `list-pictures.md` fixture contains a 1600 × 900 image and a small badge.
   For `--zoom-picture N`, the window counts separate visible image boxes, including repeated
@@ -46,21 +48,25 @@ fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
   mdedit, so it was left as it is." (`InvalidData`; every other error keeps its old
   framing) — and an open the log cannot take comes back from the worker as the new
   `Wake::LibraryLog` to the toast stack. A successful log write refreshes the saved times
-  and sorts the rows again. A refused sort keeps the existing tick and rows, and distinct
-  refusals can appear together. The Manual drag's move between groups'
+  and sorts the rows again. Writes that land during a scan share one follow-up scan.
+  The window discards Notes row presses when the displayed rows are out of date.
+  A refused sort keeps the existing tick and rows, and distinct refusals can appear
+  together. The Manual drag's move between groups'
   files takes the note as `written_note` and writes it with `add_written_before` /
   `add_written_in_group` (F5), so brackets, `%20`, a relative path out of the folder and
-  a backslash are kept. The move checks the source line and verifies the destination gained
-  an occurrence of the note within its 1 MiB read limit. After the destination is saved, a
-  source failure refreshes the pane and reports the saved entry and the failure to remove
-  the original. Both the library times poll and the document loader use `Job::finished`.
+  a backslash are kept. Before writing, the move checks the source removal against
+  the parser's 2,000-entry limit and the destination against its 1 MiB read limit.
+  After saving the destination, it checks the exact original source line and path again.
+  If removal fails, the pane refreshes and reports the saved entry. Both the library
+  times poll and the document loader use `Job::finished`.
 - **Headless coverage** includes the workspace's capped picture and aspect ratio, the
   window's single-click zoom after the click interval, and the missing-picture shot's
   exit status. Notes tests cover foreign files, a source changed before or after the
   destination write, the size limit with a BOM, preserved link text and successful, refused
-  and unstarted log writes. All 14 new review regressions were observed failing with the
-  old behavior. The final Windows release builds, formatting and Clippy with `-D warnings`
-  passed. Full workspace tests passed 514, with 2 ignored and none failed.
+  and unstarted log writes. The 14 first-review and 10 second-review regressions failed
+  with the old behavior. The double-click assertion also failed with word selection
+  removed. The final Windows release builds, formatting and Clippy with `-D warnings`
+  passed. Full workspace tests passed 524, with 2 ignored and none failed.
 - **Screenshot comparison with `origin/main` (`d31aa84`).** `tests/shots.sh` produced 230
   PNGs on main and 234 on the branch. Of the shared names, 220 were byte-identical and 10
   changed. The new `list-pictures.md` fixture adds a Files row in `files-pane`, `both-panes`,
@@ -68,6 +74,8 @@ fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
   `folder-search-none-light` and both `notes-switch-files` shots. The no-results search also
   shows 30 files searched, up from 29. The four additions are the capped picture and the
   full-resolution zoom view in light and dark. All changes and additions were inspected.
+  After the second review, all 234 shots matched `94f7578` byte for byte. The sorted Notes
+  pane and picture zoom were also inspected in both themes.
 - **All 234 PNGs** from `tests/shots.sh` at the pre-review head were byte-identical
   between `5f1b1d28` and `5156cddb`. `shots-check.sh` passed in both runs. The capped
   list picture and the full-resolution zoom were reviewed in both themes.
