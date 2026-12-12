@@ -106,6 +106,9 @@ pub struct Args {
     /// `--zoom-diagram N`: open the N-th (from 1) Mermaid diagram of the first document at a
     /// reading size, for a shot.
     pub zoom_diagram: Option<usize>,
+    /// `--zoom-picture N`: open the N-th (from 1) picture drawn on the first document's page
+    /// at a reading size, for a shot (the zoom a click on a picture opens).
+    pub zoom_picture: Option<usize>,
     /// `--menu-at <ms>`: with `--menu`, the menu as it is this long into its fade-in, for a shot.
     pub menu_at: Option<u64>,
     /// `--turn <name>`: with `--files`, opens (or closes) the folder of that name at the top of
@@ -294,6 +297,9 @@ impl Args {
                 "--update-bar" => out.update_bar = value(&a),
                 "--zoom-diagram" => {
                     out.zoom_diagram = value(&a).and_then(|v| v.parse().ok()).filter(|&n| n >= 1);
+                }
+                "--zoom-picture" => {
+                    out.zoom_picture = value(&a).and_then(|v| v.parse().ok()).filter(|&n| n >= 1);
                 }
                 "--zoom-level" => {
                     out.zoom_level = value(&a)
@@ -545,6 +551,13 @@ mod tests {
         assert_eq!(a.zoom_pan, Some((-120.0, 40.0)));
         assert_eq!(parse("--zoom-diagram 0 --zoom-level 0").zoom_diagram, None);
         assert_eq!(parse("--zoom-level 0").zoom_level, None);
+    }
+
+    #[test]
+    fn the_picture_zoom_shot_flag() {
+        assert_eq!(parse("--zoom-picture 2").zoom_picture, Some(2));
+        assert_eq!(parse("--zoom-picture 0").zoom_picture, None);
+        assert_eq!(parse("--zoom-picture no").zoom_picture, None);
     }
 
     #[test]

@@ -366,6 +366,14 @@ shot zoom-diagram-pan-dark --dark --size 1280x800 --zoom-diagram 1 --zoom-level 
 shot zoom-diagram-2x-light --light --scale 2.0 --size 1280x800 --zoom-diagram 1 "$fx/wide-diagram.md"
 shot zoom-diagram-2x-dark --dark --scale 2.0 --size 1280x800 --zoom-diagram 1 "$fx/wide-diagram.md"
 
+# Pictures in list items: the cap draws a wide screenshot no wider than the item's text, at
+# most 400 px, its shape kept (the badge is smaller than the cap and unchanged); and the zoom
+# view the click on the capped picture opens, the file whole.
+shot list-picture-light --light --size 900x700 "$fx/list-pictures.md"
+shot list-picture-dark --dark --size 900x700 "$fx/list-pictures.md"
+shot list-picture-zoom-light --light --size 1280x800 --zoom-picture 1 "$fx/list-pictures.md"
+shot list-picture-zoom-dark --dark --size 1280x800 --zoom-picture 1 "$fx/list-pictures.md"
+
 # More HTML and notes: a wrapping ruby base, a figure with its margin, `<abbr title>` (and its hover card).
 shot render-more-light --light --size 640x640 "$fx/render-more.md"
 shot render-more-narrow-light --light --size 430x560 "$fx/render-more.md"

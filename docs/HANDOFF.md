@@ -11,11 +11,122 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## The pin `2344308d`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, not released)
+
+This branch enables the toolkit's list-picture cap (#366) and adopts the library writer
+fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
+
+- **The pin moved** from `2fe67cb` to `2344308d164614ba27b44e678213328e1a66ce10`
+  (through `3e8f27b0`, `5f1b1d28`, and `5156cddb`) in the eight keys of
+  `bins/mdv-app/Cargo.toml` and the three of `bins/mdv-bench/Cargo.toml`. The final
+  move has no new deprecations. `Cargo.lock` moves the ten toolkit source revisions
+  and keeps the same package versions. #371 (the review of #369) covers mdedit's parts
+  and `files::create_new`. Where `create_new`'s new `Unsupported` (a drive
+  with neither a no-replace rename nor hard links: nothing written, the error's own words)
+  reaches mdview through `Order::write` or `record_open`, it shows in the strip through
+  the same refusals as any other write error (below), which cannot panic. #372 adds named
+  copies for mdedit. #374 fixes run-record creation and undo, which mdview never calls.
+  It also adds the hard-link error to the `create_new` refusal and propagates a Windows path
+  expansion error. Both use the existing status-strip handling. #375 changes named
+  filing and the library folder-name sanitizer, and #376 changes run ownership,
+  locking and recovery. mdview calls neither filing nor run APIs. #373 exposes the
+  picture request to the editor over mdview's existing preview server. #378's
+  runtime cap changes and pre-frame measurement helpers serve the preview. The reader
+  and presentation set a fixed cap, and `view_frame` measures the visible page.
+- **Pictures in lists** (`ccc0aa1`, D-007): `set_list_picture_cap(true)` on the workspace's
+  renderer and the presentation's — a picture inside a list item draws no wider than the
+  smaller of its item's text and 400 logical px, aspect kept; a smaller picture, a
+  top-level picture, a diagram, a formula and a floated picture draw as they did. In the
+  reading view a single click on a picture opens its full-resolution raster in the
+  diagram zoom view, including a picture alone in a list item. Linked pictures follow
+  their link. The release checks both the picture and its enclosing link. #377 and
+  #379 supply the hits and match them to the painted pixels.
+  The reader uses `selection_anchor_at` for double and triple clicks so the picture's
+  own block supplies the selection. The window waits through the double-click interval
+  and measures a drag before clipping to the viewport. A drag that changes the selection
+  stays a drag, and zoom requires a release on the picture. Scrolling cancels a held
+  activation. Scrolling, navigation from this window or the editor, and opening a dialog
+  cancel a click that was still waiting.
+  A completed remote download can enter the fetch cache while the active tab keeps its
+  placeholder. The `list-pictures.md` fixture contains a 1600 × 900 image and a small badge.
+  The diagnostic `--zoom-picture N` samples visible hits. The toolkit uses exact
+  picture bounds internally. The public hit gives the raster ID and cap flag, so
+  very small or touching pictures can still be missed or counted together by the diagnostic.
+- **The library writers' fixes** (`5b2f8f3`, D-008): `Order::write`'s and `record_open`'s
+  refusal of a foreign or unreadable `library.ini` / `opened.ini` (F17) is said in
+  mdview's words — "The sort could not be kept: library.ini was not written by mdview or
+  mdedit, so it was left as it is." (`InvalidData`; every other error keeps its old
+  framing) — and an open the log cannot take comes back from the worker as the new
+  `Wake::LibraryLog` to the toast stack. A successful log write refreshes the saved times
+  and sorts the rows again. Writes that land during a scan share one follow-up scan,
+  while the completed scan's ages and order are applied. Notes presses track row changes
+  separately from painting so an age update alone does not cancel a click or drop.
+  A refused sort keeps the existing tick and rows. Separate refusals can appear together
+  even when their wording matches. The Manual drag's move between groups'
+  files takes the note as `written_note` and writes it with `add_written_before` /
+  `add_written_in_group` (F5), so brackets, `%20`, a relative path out of the folder and
+  a backslash are kept. Before writing, the move checks the source removal against
+  the parser's 2,000-entry limit and checks the 1 MiB limit for both files, including
+  any UTF-8 byte order mark.
+  After saving the destination, it checks the exact original source line and path again.
+  If removal fails, the pane refreshes and reports the saved entry. Both the library
+  times poll and the document loader use `Job::finished`.
+- **Headless coverage** includes the workspace's capped picture and aspect ratio, the
+  window's single-click zoom after the click interval, and the missing-picture shot's
+  exit status. Notes tests cover foreign files, a source changed before or after the
+  destination write, the size limit with a BOM, preserved link text and successful, refused
+  and unstarted log writes. The 14 first-review and 10 second-review regressions failed
+  with the old behavior. The double-click assertion also failed with word selection
+  removed. All 11 third-review checks failed with the old behavior, including the
+  strengthened stale-frame and load-race tests with their respective guards removed.
+  At the final pin, the standalone picture and linked-picture tests failed on
+  `5156cddb`. The selection test failed at `2344308d` with the old mdview
+  multi-click path, and the two-link release test failed without the link check.
+  Windows release builds, formatting and Clippy with `-D warnings` passed. Full
+  workspace tests passed 536, with 2 ignored and none failed.
+- **Final screenshot comparison.** `tests/shots.sh` produced 234 PNGs at the final pin.
+  Against `3a8d4d1`, 231 matched byte for byte. Both picture page shots now show the
+  capped picture alone in its list item and the smaller badge inline as a link.
+  Both Panes adds a backlink from that badge to the showcase.
+  Against `origin/main` (`d31aa84`, 230 PNGs), 216 matched on the first capture, 14
+  differed and four were added. Four edit-menu differences were the Paste state
+  changing between runs. The menus matched byte for byte when recaptured together.
+  The other ten show the new Files row in `files-pane`, `both-panes`,
+  `files-turned-light`, both `files-turning` shots, both `folder-search` shots,
+  `folder-search-none-light` and both `notes-switch-files` shots. The no-results search
+  counts 30 files instead of 29, and Both Panes shows the new backlink. The four
+  additions are the capped picture and the full-resolution zoom view in both themes.
+  Every difference was inspected, including dark companions for the light-only
+  shots. Both baselines and the final run passed `shots-check.sh`.
+- **All 234 PNGs** from `tests/shots.sh` at the pre-review head were byte-identical
+  between `5f1b1d28` and `5156cddb`. `shots-check.sh` passed in both runs. The capped
+  list picture and the full-resolution zoom were reviewed in both themes.
+- **Seven interleaved runs per build** at the final pin against `origin/main`
+  put the median first frame at 91.6 ms on main and 79.2 ms on the branch. Median
+  private memory at three seconds was 25.39 and 25.25 MiB. The PC was busy, with
+  system CPU load between 49% and 84%. Three branch starts exceeded 100 ms.
+  [Method and ranges](measurements/2026-12-12-pin-2344308d-against-main.md)
+- **Earlier measurements at `5156cddb`** at the pre-review head against `origin/main`
+  put the median first frame at 80.4 ms on main and 78.6 ms on the branch. Private
+  memory was 25.05 and 25.09 MiB at 3 seconds. The PC was busy, with system CPU load
+  between 24% and 98%. [Method and ranges](measurements/2026-12-12-pin-5156cddb-against-main.md)
+- **Earlier budgets at `3e8f27b0`** (`docs/measurements/2026-12-12-pin-3e8f27b0-against-main.md`, 9 interleaved
+  runs against `origin/main`, the PC at 45 % with 3 cargo and 8 rustc processes of other
+  sessions throughout): first frame medians 82.9 and 80.4 ms, level and inside the 100 ms
+  budget; private memory 26.11 and 26.12 MiB, +19 KiB. `mdview.exe` +41 KiB (+0.4 %).
+- **Not verified**: manual interaction, presentation-mode picture layout, Linux and macOS,
+  `create_new`'s `Unsupported` against a real drive that has neither mechanism (no such
+  drive here; the path is the ordinary io-error display). After merging: the toolkit's
+  `docs/CATALOGUE.md` names mdview at an older pin; a pull request there moves it to
+  `2344308d` (CLAUDE.md, "Move the pin on purpose", step 5).
+
+---
+
 ## The library sorts, ages, last opened, and a manual order (2026-12-12, branch `feat/p3-library`, not released)
 
 Phase 3, items 2 to 4 of the 2026-12 work plan, mdview's half (mdedit built the same beside it;
 the toolkit's model is `2fe67cb`, #363). The pin moves to `2fe67cb` first; then the pieces, one
-commit each.
+commit each. See the current handoff above for the later changes to refused sorts and opens.
 
 - **The pin** (`ce0a195` → `2fe67cb`, D-001): only `crates/mdshared-app` changed in the range;
   no deprecation, no feature, no `allow`. `Cargo.lock` moves the ten toolkit source revisions;

@@ -9,6 +9,22 @@ use mdshared_app::library::order::Sort;
 use mdshared_app::library::tree;
 use std::time::SystemTime;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static REFUSE_OPEN_LOG_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn spawn_open_log(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(test)]
+    if REFUSE_OPEN_LOG_START.with(|refuse| refuse.replace(false)) {
+        return Err(std::io::Error::other("test refused the thread"));
+    }
+    std::thread::Builder::new()
+        .name("mdview-open-log".into())
+        .spawn(work)
+        .map(drop)
+}
+
 impl App {
     /// Looks for the notes library on a helper thread: mdedit's settings file is read and the
     /// folder it names looked at there, and the answer comes back as [`Wake::Library`]. Until
@@ -80,10 +96,13 @@ impl App {
     }
 
     /// A tab opened `path`: when the library lists it, its open goes in the log of the
-    /// library's folder (`opened.ini`, shared with mdedit) and the times know it at once, so
-    /// the "Last opened" sort shows it. The log is written on a worker: it reads, writes and
+    /// library's folder (`opened.ini`, shared with mdedit). Only a successful write refreshes
+    /// the "Last opened" sort. The log is written on a worker: it reads, writes and
     /// fsyncs (4 to 5 ms), and an open needs none of that on the window's thread. A file the
-    /// library does not list writes nothing, so the log holds only notes.
+    /// library does not list writes nothing, so the log holds only notes. A log that cannot
+    /// be written — its file is not the library apps' own (the toolkit's F17: it is left as
+    /// it is, not replaced), or the folder refused — comes back as [`Wake::LibraryLog`] and
+    /// the strip says so; the open itself stands.
     pub(super) fn note_opened(&mut self, path: &Path) {
         let Some(library) = self.ui.notes.library().cloned() else {
             return;
@@ -93,10 +112,32 @@ impl App {
         };
         let (dir, note) = (library.dir.clone(), entry.path.clone());
         let now = SystemTime::now();
-        std::thread::spawn(move || {
-            let _ = mdshared_app::library::times::record_open(&dir, &note, now);
-        });
-        self.ui.notes.opened(&entry.path, now);
+        let proxy = self.proxy.clone();
+        if let Err(why) = spawn_open_log(move || {
+            let logged = mdshared_app::library::times::record_open(&dir, &note, now);
+            if let Some(proxy) = proxy {
+                proxy.send_event(match logged {
+                    Ok(()) => Wake::LibraryLogged(dir),
+                    Err(why) => Wake::LibraryLog(crate::notes::open_not_logged(&why)),
+                });
+            }
+        }) {
+            self.library_refusal(&crate::notes::open_not_logged(&why));
+        }
+    }
+
+    /// Put each refusal in the toast stack as it arrives. More than one can arrive
+    /// between frames, so the latest workspace status alone cannot drive this stack.
+    pub(super) fn library_refusal(&mut self, why: &str) {
+        self.ws.warn(why);
+        if let (Some(line), Some(until)) =
+            (self.ws.status_line().cloned(), self.ws.status_expires())
+        {
+            // Each refusal describes a separate attempted write, even if the text matches.
+            self.toasts.push(Note::of(&line), Some(until));
+            self.toast_seen = Some(line);
+        }
+        self.redraw();
     }
 
     /// The sort button in the Notes face's head: the menu of sorts under it, a tick on the one
@@ -120,7 +161,7 @@ impl App {
     /// again in it.
     pub(super) fn notes_choose_sort(&mut self, sort: Sort) {
         if let Err(why) = self.ui.notes.choose_sort(sort) {
-            self.ws.set_status(&why);
+            self.library_refusal(&why);
         }
     }
 
@@ -134,7 +175,7 @@ impl App {
         place: mdshared_ui::dnd::Place,
     ) {
         if let Err(why) = self.ui.notes.apply_drop(&held, place.index()) {
-            self.ws.set_status(&why);
+            self.library_refusal(&why);
         }
     }
 
