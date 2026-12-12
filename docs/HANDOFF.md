@@ -13,9 +13,8 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ## The pin `5156cddb`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, not released)
 
-The brief of 2026-12-12: the pin moves on, the toolkit's list pictures are taken (#366),
-and the library writers' review fixes (#368) are adopted. The branch starts at
-`origin/main` (`d31aa84`, #23 library sort).
+This branch enables the toolkit's list-picture cap (#366) and adopts the library writer
+fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
 
 - **The pin moved** from `2fe67cb` to `5156cddbad3b2108c16896eef378ec8520a46a10`
   (through `3e8f27b0` and `5f1b1d28`) in the
@@ -33,55 +32,46 @@ and the library writers' review fixes (#368) are adopted. The branch starts at
 - **Pictures in lists** (`ccc0aa1`, D-007): `set_list_picture_cap(true)` on the workspace's
   renderer and the presentation's — a picture inside a list item draws no wider than the
   smaller of its item's text and 400 logical px, aspect kept; a smaller picture, a
-  top-level picture, a diagram, a formula and a floated picture draw as they did. A click
-  on a picture opens the diagram zoom view with the picture whole: the press carries the
-  renderer's `Hit::image`, the release returns `Click::Picture`, and the view takes
-  `image_pixels`' full-size raster (a remote picture not arrived says "The picture could
-  not be loaded"). The pointer shows its hand over a picture, as over a diagram. Fixture
-  `list-pictures.md` with a 1600 × 900 screenshot (`assets/wide.png`, made for it) beside
-  the small badge; shot flag `--zoom-picture N` (`Workspace::nth_picture_hit` walks the
-  page for the hits).
+  top-level picture, a diagram, a formula and a floated picture draw as they did. In the
+  reading view a single click on a picture the renderer reports opens its full-resolution
+  raster in the diagram zoom view. The window waits through the double-click interval,
+  yields to a second press or a drag, and cancels held input on a theme change.
+  A completed remote download can enter the fetch cache while the active tab keeps its
+  placeholder. The `list-pictures.md` fixture contains a 1600 × 900 image and a small badge.
+  For `--zoom-picture N`, the window counts separate visible image boxes, including repeated
+  appearances of an image from the same file.
 - **The library writers' fixes** (`5b2f8f3`, D-008): `Order::write`'s and `record_open`'s
   refusal of a foreign or unreadable `library.ini` / `opened.ini` (F17) is said in
   mdview's words — "The sort could not be kept: library.ini was not written by mdview or
   mdedit, so it was left as it is." (`InvalidData`; every other error keeps its old
   framing) — and an open the log cannot take comes back from the worker as the new
-  `Wake::LibraryLog` to the strip, where before the worker's `let _` swallowed it; the
-  files are never replaced and nothing panics. The Manual drag's move between groups'
+  `Wake::LibraryLog` to the toast stack. A successful log write refreshes the saved times
+  and sorts the rows again. A refused sort keeps the existing tick and rows, and distinct
+  refusals can appear together. The Manual drag's move between groups'
   files takes the note as `written_note` and writes it with `add_written_before` /
   `add_written_in_group` (F5), so brackets, `%20`, a relative path out of the folder and
-  a backslash are not rebuilt from the title and the path. The times poll is
-  `Job::finished` (F14): `take()` then `running()` could drop a result that landed
-  between the looks, with the job's last wake already spent.
-- **Tests**, each checked to fail with its piece undone: the capped box is 400 px with its
-  16:9 kept and a click names the picture and gives 1600 × 900 whole (cap removed: fails;
-  the release's picture arm removed: fails); the app-level click opens the zoom view
-  (`handle_click` arm removed: fails); a shot naming a picture a page does not have
-  writes no PNG and exits 2 (the shot's picture block removed: fails); the foreign
-  `library.ini` left as it is with the refusal in mdview's words (`InvalidData` words
-  removed: fails — the toolkit's text shown instead); a foreign `opened.ini` left as it
-  is and the strip told (the worker's `let _` back: fails); the link as written above a
-  note and at a group's end, `%20` included (`add_note_before`/`add_note_in_group` back:
-  both drag tests fail — the old expectation now asserts the `<>` kept); the result
-  landing between the poll's looks taken (`take()`+`running()` back, the poll's gate
-  kept: fails, deterministically — the test holds the read's work and the job's last
-  wake behind the poll, gates like the toolkit's own F14 hook, `notes.rs`'s `test_gates`).
-- The Windows release build, formatting check and workspace Clippy with `-D warnings`
-  passed at `5156cddb`. The full release workspace suite had 500 passes and 2 ignored.
-- **Shots** (`tests/shots.sh`), both themes, looked at: `list-picture-light`/`-dark`
-  (the capped screenshot at 400 px in the item, its shape kept, the badge below
-  unchanged) and `list-picture-zoom-light`/`-dark` (the zoom view at full resolution,
-  with the close button and zoom and pan instructions). Against the run at the bare pin
-  `3e8f27b0` before the fixture, 220 of 230 shots were byte-identical. The 10 that move
-  (`files-pane`, `both-panes`, `files-turn*`, `folder-search-*`, `notes-switch-files-*`)
-  are the Files-pane shots,
-  one row lower from `list-pictures.md` — the same ten `italic.md` moved in 2026-12-11 —
-  and folder search counts 30 files, not 29 (checked: the differing pixels start at the
-  pane's rows, row 613).
-- **All 234 PNGs** from `tests/shots.sh` were byte-identical
+  a backslash are kept. The move checks the source line and verifies the destination gained
+  an occurrence of the note within its 1 MiB read limit. After the destination is saved, a
+  source failure refreshes the pane and reports the saved entry and the failure to remove
+  the original. Both the library times poll and the document loader use `Job::finished`.
+- **Headless coverage** includes the workspace's capped picture and aspect ratio, the
+  window's single-click zoom after the click interval, and the missing-picture shot's
+  exit status. Notes tests cover foreign files, a source changed before or after the
+  destination write, the size limit with a BOM, preserved link text and successful, refused
+  and unstarted log writes. All 14 new review regressions were observed failing with the
+  old behavior. The final Windows release builds, formatting and Clippy with `-D warnings`
+  passed. Full workspace tests passed 514, with 2 ignored and none failed.
+- **Screenshot comparison with `origin/main` (`d31aa84`).** `tests/shots.sh` produced 230
+  PNGs on main and 234 on the branch. Of the shared names, 220 were byte-identical and 10
+  changed. The new `list-pictures.md` fixture adds a Files row in `files-pane`, `both-panes`,
+  `files-turned-light`, both `files-turning` shots, both `folder-search` shots,
+  `folder-search-none-light` and both `notes-switch-files` shots. The no-results search also
+  shows 30 files searched, up from 29. The four additions are the capped picture and the
+  full-resolution zoom view in light and dark. All changes and additions were inspected.
+- **All 234 PNGs** from `tests/shots.sh` at the pre-review head were byte-identical
   between `5f1b1d28` and `5156cddb`. `shots-check.sh` passed in both runs. The capped
   list picture and the full-resolution zoom were reviewed in both themes.
-- **Seven interleaved runs per build** against `origin/main`
+- **Seven interleaved runs per build** at the pre-review head against `origin/main`
   put the median first frame at 80.4 ms on main and 78.6 ms on the branch. Private
   memory was 25.05 and 25.09 MiB at 3 seconds. The PC was busy, with system CPU load
   between 24% and 98%. [Method and ranges](measurements/2026-12-12-pin-5156cddb-against-main.md)
@@ -89,9 +79,7 @@ and the library writers' review fixes (#368) are adopted. The branch starts at
   runs against `origin/main`, the PC at 45 % with 3 cargo and 8 rustc processes of other
   sessions throughout): first frame medians 82.9 and 80.4 ms, level and inside the 100 ms
   budget; private memory 26.11 and 26.12 MiB, +19 KiB. `mdview.exe` +41 KiB (+0.4 %).
-- **Not verified**: by hand in a real window (a click on a capped picture, a capped
-  picture in a presentation, the strip's refusal against a genuinely foreign
-  `library.ini` — the tests drive all three headlessly); Linux and macOS (CI only);
+- **Not verified**: manual interaction, presentation-mode picture layout, Linux and macOS,
   `create_new`'s `Unsupported` against a real drive that has neither mechanism (no such
   drive here; the path is the ordinary io-error display). After merging: the toolkit's
   `docs/CATALOGUE.md` names mdview at an older pin; a pull request there moves it to
@@ -103,7 +91,7 @@ and the library writers' review fixes (#368) are adopted. The branch starts at
 
 Phase 3, items 2 to 4 of the 2026-12 work plan, mdview's half (mdedit built the same beside it;
 the toolkit's model is `2fe67cb`, #363). The pin moves to `2fe67cb` first; then the pieces, one
-commit each.
+commit each. See the current handoff above for the later changes to refused sorts and opens.
 
 - **The pin** (`ce0a195` → `2fe67cb`, D-001): only `crates/mdshared-app` changed in the range;
   no deprecation, no feature, no `allow`. `Cargo.lock` moves the ten toolkit source revisions;
