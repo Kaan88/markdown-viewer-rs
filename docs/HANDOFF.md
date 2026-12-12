@@ -52,6 +52,12 @@ bumps it.
   (`a_drop_above_the_note_shown_moves_the_note`) and `a_folder_is_not_readable_as_a_file`,
   which passes on Windows either way. `a_ticked_task_box_tells_…` now expects the open
   before the write.
+- **Checks** (Windows): `cargo fmt --all --check` and release Clippy with `-D warnings`
+  clean; `cargo test --release --workspace` 554 passed, 2 ignored, none failed. All 234 PNGs
+  of `tests/shots.sh` are byte-identical between `e340a36` and this branch, and both runs
+  passed `shots-check.sh`; no shot shows a print failure, so none changed.
+- **Not verified**: anything in a real window (the interface is the owner's to look at),
+  Linux and macOS, and the `is_file` refusal on a system where a folder opens.
 - **Left**: `--scroll` on a tab still loading (the remembered place still wins when the text
   arrives; a follow already waits, as `Reveal::Line`); the blank frame on a hand-over, which
   needs a real window; the detached helper threads at exit; tests for the legacy print
