@@ -141,13 +141,14 @@ and the job. mdedit's decisions of the same shape are its D-327 to D-331.
 
 **Decision.** The list-picture cap (the toolkit's #366) is on for every page mdview draws:
 the workspace's renderer and the presentation's, not only the reading view — a slide and a
-page show the same picture the same way. A click on a picture (the renderer's `Hit::image`,
-inline or floated) opens the existing zoom view with `image_pixels`' full-size raster, the
-view the diagram's zoom already is; the pointer shows its hand over a picture as over a
-diagram. The renderer supplies picture hits for loaded rasters. A raster lost after its hit
-is reported as unavailable. Capped and uncapped picture hits use the same pointer.
-**Why.** One zoom view to keep (panning, wheel, Esc, the origin check), and one answer to
-"what does a click on a picture do" everywhere mdview draws a page.
+page show the same picture the same way. In the reader, a click on a loaded picture
+(the renderer's `Hit::image`) opens the existing diagram zoom view with the full-size
+raster from `image_pixels`. A linked picture follows its link. The pointer shows a hand
+over a picture, as it does over a diagram. A raster lost after its hit is reported as
+unavailable. Double and triple clicks use the renderer's selection anchor so they stay
+within the picture's own text block.
+**Why.** Diagrams and unlinked pictures in the reader share one zoom view, including
+panning, wheel, Esc and the origin check.
 **Overturned by.** The owner wanting pictures (or only capped ones) to carry a distinct
 cursor, or the presentation's slides to take picture clicks too (their input is the
 presentation's own).
