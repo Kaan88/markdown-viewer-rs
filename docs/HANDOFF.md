@@ -43,6 +43,13 @@ The version is still 1.3.0: the release commit bumps it.
   written, and the removal's own read is stamped too (a save there leaves the note listed in
   both, and the strip says so). The note a drop goes above (`drop.before`, a line number of
   the last load) must still be that note in the text just read, or the drop is refused.
+  The window is narrowed, not closed: the stamp is the file's modification time and size, so
+  a save of the same length inside the clock's step, or one between the last look and the
+  rename, is still written over.
+- **Back and Forward are not opens** (review of `aaf6da1`): `travel` goes through
+  `open_as(path, false)`, and `open` of the tab already showing counts nothing, so neither
+  an Alt+Left onto a library note nor the editor asking for the file in view writes
+  `opened.ini`.
 - **Library files are read bounded** (High 2). `library_text` reads through the toolkit's
   `library::read_text_bounded`: a file over `library::MAX_FILE_BYTES` is refused ("… is too
   large for the library to read.") and never read past the limit.
@@ -63,13 +70,13 @@ The version is still 1.3.0: the release commit bumps it.
   refuses what is not a file (Linux and macOS, where a folder opens); `Drop for Notes`
   cancels the times read; the 1.4.0 notes give the pin range `7613c96` → `2344308d` and list
   the sixteen shots they left out; CLAUDE.md no longer says there is no CI.
-- **Tests**: 20 new ones (two for the merged `library.ini` write, both failed with
+- **Tests**: 21 new ones (`back_and_forward_are_not_opens` failed with its fix undone; two for the merged `library.ini` write, both failed with
   `Order::write` put back). Eighteen failed with their fix undone; the other two are a control
   (`a_drop_above_the_note_shown_moves_the_note`) and `a_folder_is_not_readable_as_a_file`,
   which passes on Windows either way. `a_ticked_task_box_tells_…` now expects the open
   before the write.
 - **Checks** (Windows): `cargo fmt --all --check` and release Clippy with `-D warnings`
-  clean; `cargo test --release --workspace` 556 passed, 2 ignored, none failed, all run
+  clean; `cargo test --release --workspace` 557 passed, 2 ignored, none failed, all run
   again at the pin `9d016e82`. All 234 PNGs of `tests/shots.sh` are byte-identical between
   `e340a36` and this branch, before the pin moved and after it, and every run passed
   `shots-check.sh`; no shot shows a print failure or two floated pictures, so none changed.
