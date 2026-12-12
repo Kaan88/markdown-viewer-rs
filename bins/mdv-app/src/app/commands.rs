@@ -550,15 +550,19 @@ impl App {
         self.show_zoom(image);
     }
 
+    pub(super) fn zoom_origin(&self) -> Option<crate::zoom::Origin> {
+        self.ws.active_tab().map(|t| crate::zoom::Origin {
+            tab: t.path().to_path_buf(),
+            revision: t.revision(),
+            dark: self.ws.theme().name == mdview_render::DARK.name,
+        })
+    }
+
     /// The zoom view with a raster already in hand.
     pub(super) fn show_zoom(&mut self, image: Rc<mdview_render::DecodedImage>) {
         let area = self.zoom_area();
         let mut view = crate::zoom::ZoomView::open(image, area, self.scale);
-        view.origin = self.ws.active_tab().map(|t| crate::zoom::Origin {
-            tab: t.path().to_path_buf(),
-            revision: t.revision(),
-            dark: self.pal.dark,
-        });
+        view.origin = self.zoom_origin();
         self.ui.zoom = Some(view);
         self.ui.popup = None;
         self.ui.tips.hide();
@@ -1242,7 +1246,8 @@ impl App {
                     self.redraw();
                 }
             }
-            Wake::LibraryLog(why) => self.ws.set_status(&why),
+            Wake::LibraryLogged(dir) => self.ui.notes.logged_open(&dir),
+            Wake::LibraryLog(why) => self.library_refusal(&why),
             Wake::Note(event) => match event {
                 crate::workspace::NoteEvent::Opened(path) => self.note_opened(&path),
                 crate::workspace::NoteEvent::Saved(path) => self.ui.notes.saved(&path),
@@ -1429,6 +1434,18 @@ impl App {
     pub(super) fn timers(&mut self, now: Instant) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        if let Some((_, due, _)) = &self.picture_click {
+            if now < *due {
+                at(*due);
+            } else if let Some((image, _, origin)) = self.picture_click.take()
+                && self.zoom_origin().as_ref() == Some(&origin)
+                && !self.ui.modal()
+                && self.ui.popup.is_none()
+                && !self.presenting()
+            {
+                self.open_picture(image);
+            }
+        }
         // Caret blink, only while the find box or the palette has focus.
         if (self.ui.find_focused || self.ui.palette.is_some()) && self.window_focused() {
             if let Some(period) = platform::caret_blink_time() {

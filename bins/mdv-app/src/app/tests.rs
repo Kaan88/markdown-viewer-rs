@@ -4591,12 +4591,93 @@ fn a_picture_click_opens_the_zoom_view_with_the_picture_whole() {
         a.ws.nth_picture_hit(1)
             .expect("the capped picture on the page");
     assert!(image.capped, "the list-picture cap drew it smaller");
-    a.handle_click(Click::Picture(image));
+    let ((x, y), _) = picture_points_with_the_same_text_offset(&mut a);
+    a.pointer_moved(x, y);
+    a.left_press();
+    a.left_release();
+    let pressed = a.ui.last_press.unwrap().0;
+    let due = pressed + platform::double_click_time();
+    a.timers(pressed);
+    assert!(
+        a.ui.zoom.is_none(),
+        "the double-click interval is still open"
+    );
+    a.timers(due);
     a.compose();
     let view = a.ui.zoom.as_ref().expect("the zoom view opened");
     assert_eq!((view.image.width, view.image.height), (1600, 900));
     a.close_zoom();
     a.compose();
+    assert!(a.ui.zoom.is_none());
+}
+
+fn picture_points_with_the_same_text_offset(a: &mut App) -> ((f32, f32), (f32, f32)) {
+    let page = a.hit_rect(Hit::Page).unwrap();
+    for y in (page.y as u32 + 8..page.bottom() as u32 - 20).step_by(4) {
+        for x in (page.x as u32 + 8..page.right() as u32 - 20).step_by(4) {
+            let (x, y) = (x as f32, y as f32);
+            let (_, px, py) = a.page_point(x, y);
+            let (_, qx, qy) = a.page_point(x, y + 12.0);
+            if let (Some(p), Some(q)) = (a.ws.hit(px, py), a.ws.hit(qx, qy))
+                && p.image.is_some_and(|image| image.capped)
+                && p.image == q.image
+                && p.offset == q.offset
+            {
+                return ((x, y), (x, y + 12.0));
+            }
+        }
+    }
+    panic!("no two points on the capped picture with the same text offset");
+}
+
+#[test]
+fn a_drag_across_a_picture_at_the_same_text_offset_does_not_zoom() {
+    let mut a = app(&["list-pictures.md"]);
+    let ((x, y), (qx, qy)) = picture_points_with_the_same_text_offset(&mut a);
+    a.pointer_moved(x, y);
+    a.left_press();
+    a.pointer_moved(qx, qy);
+    a.left_release();
+    a.timers(Instant::now() + platform::double_click_time());
+    assert!(a.ui.zoom.is_none(), "a drag over the picture opened zoom");
+}
+
+#[test]
+fn a_picture_double_click_selects_without_opening_zoom() {
+    let mut a = app(&["list-pictures.md"]);
+    let ((x, y), _) = picture_points_with_the_same_text_offset(&mut a);
+    a.pointer_moved(x, y);
+    a.left_press();
+    a.left_release();
+    assert!(
+        a.ui.zoom.is_none(),
+        "zoom opened before the second press could arrive"
+    );
+    a.left_press();
+    a.left_release();
+    a.timers(Instant::now() + platform::double_click_time());
+    assert!(a.ui.zoom.is_none(), "the double click opened zoom");
+}
+
+#[test]
+fn a_picture_press_held_across_a_theme_change_is_cancelled() {
+    let mut a = app(&["list-pictures.md"]);
+    let ((x, y), _) = picture_points_with_the_same_text_offset(&mut a);
+    a.pointer_moved(x, y);
+    a.left_press();
+    assert!(a.ws.is_pressing());
+    a.command(if a.pal.dark {
+        CommandId::ThemeLight
+    } else {
+        CommandId::ThemeDark
+    });
+    // The OS can deliver the release before the frame that paints the new palette.
+    a.left_release();
+    let released_picture = a.picture_click.is_some();
+    a.compose();
+    assert!(!a.ws.is_pressing(), "the old theme's press is still held");
+    assert!(!released_picture, "the old theme's press scheduled zoom");
+    a.timers(Instant::now() + platform::double_click_time());
     assert!(a.ui.zoom.is_none());
 }
 

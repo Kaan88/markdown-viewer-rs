@@ -487,6 +487,8 @@ impl App {
     }
 
     pub(super) fn left_press(&mut self) {
+        // Another press can be the second half of a double click or the start of a new action.
+        self.picture_click = None;
         if self.presenting() {
             self.present_press();
             return;
@@ -649,6 +651,13 @@ impl App {
     }
 
     pub(super) fn left_release(&mut self) {
+        // An input event can arrive before the frame that applies the new palette.
+        if self.pal.dark != (self.ws.theme().name == mdview_render::DARK.name) {
+            self.end_held();
+            self.ui.last_press = None;
+            self.redraw();
+            return;
+        }
         let (x, y) = self.ui.mouse;
         self.ui.autoscroll_due = None;
         if self.presenting() {
@@ -732,6 +741,7 @@ impl App {
     /// dragged. A pane keeps the width it was dragged to, as a release keeps it; a press on the
     /// page or a slide follows no link; a pressed button is not clicked.
     pub(super) fn end_held(&mut self) {
+        self.picture_click = None;
         self.ui.autoscroll_due = None;
         self.ui.pressed = None;
         self.ws.pointer_cancel();
@@ -962,7 +972,13 @@ impl App {
                 self.open_dialog(DialogKind::AllowEdit);
             }
             Click::Diagram(source) => self.open_zoom(source),
-            Click::Picture(image) => self.open_picture(image),
+            Click::Picture(image) => {
+                if let Some(origin) = self.zoom_origin() {
+                    let pressed = self.ui.last_press.map_or_else(Instant::now, |(t, ..)| t);
+                    self.picture_click =
+                        Some((image, pressed + platform::double_click_time(), origin));
+                }
+            }
             _ => {}
         }
     }
@@ -1085,6 +1101,7 @@ impl App {
     /// A pressed key by name, with the text it typed; split from [`key`](Self::key) so tests can
     /// drive it without a winit event.
     pub(super) fn key_named(&mut self, name: KeyName, typed: Option<&str>) {
+        self.picture_click = None;
         let mods = self.mods;
         self.ui.tips.hide();
         self.ui.card = None;

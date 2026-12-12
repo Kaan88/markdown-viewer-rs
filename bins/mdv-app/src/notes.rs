@@ -113,7 +113,8 @@ fn name_of(file: &Path) -> String {
 /// UTF-16) is refused, as adding a note refuses it: written back it would change every letter
 /// outside ASCII.
 fn library_text(file: &Path) -> Result<(String, bool), String> {
-    let bytes = std::fs::read(file).map_err(|e| write_failed(file, &e))?;
+    let bytes = std::fs::read(file)
+        .map_err(|e| format!("The library file {} could not be read: {e}", name_of(file)))?;
     let utf16 = mdshared_app::files::utf16_marked(&bytes);
     let (text, invalid) = mdshared_app::files::decode(&bytes);
     if utf16 || invalid {
@@ -126,6 +127,12 @@ fn library_text(file: &Path) -> Result<(String, bool), String> {
 /// `files::replace`: a temporary name of its own beside the file, the file's permissions kept,
 /// and nothing left behind when it fails.
 fn write_library_text(file: &Path, text: &str, bom: bool) -> Result<(), String> {
+    if text.len() + if bom { 3 } else { 0 } > library::MAX_FILE_BYTES {
+        return Err(format!(
+            "{} would be too large for the library to read.",
+            name_of(file)
+        ));
+    }
     let mut bytes = Vec::with_capacity(text.len() + 3);
     if bom {
         bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
@@ -142,9 +149,29 @@ fn note_at(text: &str, dir: &Path, line: usize, path: &Path) -> bool {
         .any(|e| e.line == line && mdshared_app::paths::same_path(&e.path, path))
 }
 
+/// Removes the original after the destination was written. Read the source again so an
+/// edit made during the move cannot remove a different note.
+fn remove_moved_note(file: &Path, dir: &Path, line: usize, path: &Path) -> Result<(), String> {
+    let (text, bom) = library_text(file)?;
+    let was = library::parse(&text, dir);
+    if !was
+        .entries
+        .iter()
+        .any(|e| e.line == line && tree::same_note(&e.path, path))
+    {
+        return Err("The original line changed on disk.".into());
+    }
+    let removed = library::remove_note(&text, line)
+        .ok_or_else(|| "The original line could not be removed.".to_string())?;
+    if library::parse(&removed, dir).entries.len() + 1 != was.entries.len() {
+        return Err("Removing the original line would change other entries.".into());
+    }
+    write_library_text(file, &removed, bom)
+}
+
 fn not_text(file: &Path) -> String {
     format!(
-        "{} is not UTF-8 text, so nothing was written. Save it as UTF-8 in mdedit first.",
+        "{} is not UTF-8 text. Save it as UTF-8 in mdedit first.",
         name_of(file)
     )
 }
@@ -171,16 +198,6 @@ fn read_back(file: &Path) -> String {
     )
 }
 
-/// The new place was written and the old line had changed: the note is listed in both groups,
-/// which the reader can mend now that the pane shows it.
-fn listed_twice(to: &Path, from: &Path) -> String {
-    format!(
-        "The note is in {} and in {} now: its line there had changed just then. \
-         Read the library again (Refresh) and put it right.",
-        name_of(to),
-        name_of(from)
-    )
-}
 /// A pane narrower than this leaves the notes' folders out: the titles need the room.
 const FOLDER_MIN_PANE: f32 = 210.0;
 const FOLDER_GAP: f32 = 10.0;
@@ -569,12 +586,20 @@ impl Notes {
         self.stamp += 1;
     }
 
-    /// A tab opened the note at `path`, at `when`: the times know it now, so the "Last
-    /// opened" sort shows it at once. The log in the library's folder is written on a worker
-    /// by the caller (`times::record_open`: it fsyncs, 4 to 5 ms).
-    pub fn opened(&mut self, path: &Path, when: std::time::SystemTime) {
-        self.times.opened(path, when);
-        self.stamp += 1;
+    /// The writer saved an open. Replace a read that might predate the write and take the
+    /// times from the log, which already orders writes and keeps the newest entry per note.
+    pub fn logged_open(&mut self, dir: &Path) {
+        if self
+            .dir
+            .as_deref()
+            .is_some_and(|current| mdshared_app::paths::same_path(current, dir))
+        {
+            self.start_times();
+            if self.times_job.is_none() {
+                self.rearrange();
+                self.rebuild();
+            }
+        }
     }
 
     /// Whether a press on row `i` can become a drag: a note or a group header, in the Manual
@@ -707,6 +732,9 @@ impl Notes {
             // it was written (the toolkit's F5): brackets, `%20`, a relative path out of
             // the folder, a backslash — none is rebuilt from the title and the path.
             let (from_text, _) = library_text(file)?;
+            if !note_at(&from_text, &dir, *line, path) {
+                return Err(changed_under_you(file));
+            }
             let Some(written) = library::written_note(&from_text, *line) else {
                 return Err(changed_under_you(file));
             };
@@ -722,44 +750,44 @@ impl Notes {
             };
             let was = library::parse(&to_text, &dir);
             let now = library::parse(&added, &dir);
+            let occurrences = |notes: &[library::Entry]| {
+                notes
+                    .iter()
+                    .filter(|e| tree::same_note(&e.path, path))
+                    .count()
+            };
             if now.entries.len() != was.entries.len() + 1
-                || !now.entries.iter().any(|e| tree::same_note(&e.path, path))
+                || occurrences(&now.entries) != occurrences(&was.entries) + 1
             {
                 return Err(read_back(&to_file));
             }
             write_library_text(&to_file, &added, to_bom)?;
-            // The old file, checked again where it stands now.
-            let (from_text, from_bom) = library_text(file)?;
-            if !note_at(&from_text, &dir, *line, path) {
-                self.load();
-                return Err(listed_twice(&to_file, file));
-            }
-            let Some(removed) = library::remove_note(&from_text, *line) else {
-                self.load();
-                return Err(listed_twice(&to_file, file));
-            };
-            let was = library::parse(&from_text, &dir);
-            let now = library::parse(&removed, &dir);
-            if now.entries.len() + 1 != was.entries.len() {
-                return Err(read_back(file));
-            }
-            write_library_text(file, &removed, from_bom)?;
+            #[cfg(test)]
+            test_gates::after_destination::run();
+            let removed = remove_moved_note(file, &dir, *line, path);
             self.load();
-            Ok(())
+            removed.map_err(|why| {
+                format!(
+                    "Added to {}. Could not remove the original from {}. {why}",
+                    name_of(&to_file),
+                    name_of(file)
+                )
+            })
         }
     }
 
     /// The reader picked `sort` for this library: it is set and written to `library.ini` in the
-    /// library's folder, and the rows are built again. `Err` says why it could not be kept (the
-    /// choice still shows in this window; the next read of the library takes the file again).
+    /// library's folder, and the rows are built again. A refused write keeps the previous sort.
     pub fn choose_sort(&mut self, sort: Sort) -> Result<(), String> {
         if self.order.sort == sort {
             return Ok(());
         }
-        self.order.sort = sort;
+        let mut order = self.order.clone();
+        order.sort = sort;
         if let Some(dir) = self.dir.as_deref() {
-            self.order.write(dir).map_err(|e| sort_not_kept(dir, &e))?;
+            order.write(dir).map_err(|e| sort_not_kept(dir, &e))?;
         }
+        self.order = order;
         self.rearrange();
         self.rebuild();
         Ok(())
@@ -1162,6 +1190,24 @@ pub(crate) mod test_gates {
 
         pub(crate) fn run() {
             if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
+                f();
+            }
+        }
+    }
+
+    pub(crate) mod after_destination {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static EDIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        }
+
+        pub(crate) fn set(f: impl FnOnce() + 'static) {
+            EDIT.with(|edit| *edit.borrow_mut() = Some(Box::new(f)));
+        }
+
+        pub(crate) fn run() {
+            if let Some(f) = EDIT.with(|edit| edit.borrow_mut().take()) {
                 f();
             }
         }

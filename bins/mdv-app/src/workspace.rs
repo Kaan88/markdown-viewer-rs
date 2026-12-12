@@ -601,6 +601,7 @@ struct Press {
     /// The picture the press landed on (a picture drawn inline in its line, or one floated
     /// to a side of its paragraph), with whether the list-picture cap drew it smaller.
     image: Option<ImageHit>,
+    point: (f32, f32),
     moved: bool,
 }
 
@@ -2429,10 +2430,7 @@ impl Workspace {
             return;
         }
         for url in remote_urls(doc) {
-            self.renderer.set_remote(&url, RemoteState::Blocked);
-            if !self.held.contains(&url) {
-                self.held.push(url);
-            }
+            self.hold_remote(&url);
         }
     }
 
@@ -2560,12 +2558,16 @@ impl Workspace {
             return;
         }
         for url in asked {
-            self.renderer.set_remote(&url, RemoteState::Blocked);
-            if !self.held.contains(&url) {
-                self.held.push(url);
-            }
+            self.hold_remote(&url);
         }
         self.dirty = true;
+    }
+
+    fn hold_remote(&mut self, url: &str) {
+        self.dirty |= self.renderer.set_remote(url, RemoteState::Blocked);
+        if !self.held.iter().any(|held| held == url) {
+            self.held.push(url.to_owned());
+        }
     }
 
     /// Asks the fetcher for one URL and tells the page where it stands.
@@ -2591,8 +2593,19 @@ impl Workspace {
         let Some(fetcher) = &self.fetcher else {
             return;
         };
+        let fetched = fetcher.request(url);
+        // A download can finish for a different tab. Keep its bytes in the fetcher and
+        // leave any current tab that blocked this URL on its placeholder.
+        if !self.session.remote_images
+            && self.active_tab().is_some_and(|tab| {
+                !tab.remote.allowed && tab.doc.as_ref().is_some_and(|doc| names_image(doc, url))
+            })
+        {
+            self.hold_remote(url);
+            return;
+        }
         let scale = self.remote_scale.max(0.25);
-        let changed = match fetcher.request(url) {
+        let changed = match fetched {
             Fetched::Ready(bytes) => {
                 let svg = bytes.starts_with(b"<") || bytes.starts_with(b"\xEF\xBB\xBF<");
                 if svg && !self.remote_svgs.iter().any(|u| u == url) {
@@ -3265,23 +3278,40 @@ impl Workspace {
     /// pictures than `n`.
     pub fn nth_picture_hit(&mut self, n: usize) -> Option<ImageHit> {
         let viewport = self.viewport.as_ref()?;
-        let (w, h) = (viewport.width as f32, viewport.height as f32);
-        let mut seen: Vec<u32> = Vec::new();
-        let mut y = 2.0;
-        while y < h {
-            let mut x = 2.0;
-            while x < w {
-                if let Some(image) = self.hit(x, y).and_then(|hit| hit.image)
-                    && seen.last() != Some(&image.id)
+        let (w, h) = (viewport.width, viewport.height);
+        const STEP_X: u32 = 4;
+        let mut previous: Vec<(ImageHit, u32, u32)> = Vec::new();
+        let mut row: Vec<(ImageHit, u32, u32)> = Vec::new();
+        let mut count = 0;
+        for y in (2..h).step_by(3) {
+            for x in (2..w).step_by(STEP_X as usize) {
+                let Some(image) = self.hit(x as f32, y as f32).and_then(|hit| hit.image) else {
+                    continue;
+                };
+                if let Some((last, _, end)) = row.last_mut()
+                    && *last == image
+                    && *end + STEP_X == x
                 {
-                    seen.push(image.id);
-                    if seen.len() == n {
+                    *end = x;
+                } else {
+                    row.push((image, x, x));
+                }
+            }
+            for &(image, start, end) in &row {
+                // The same store id can appear in more than one box. Overlap on the
+                // preceding scanline identifies a box we already counted.
+                if !previous
+                    .iter()
+                    .any(|&(prior, a, b)| prior == image && a <= end && start <= b)
+                {
+                    count += 1;
+                    if count == n {
                         return Some(image);
                     }
                 }
-                x += 4.0;
             }
-            y += 3.0;
+            std::mem::swap(&mut row, &mut previous);
+            row.clear();
         }
         None
     }
@@ -3327,6 +3357,7 @@ impl Workspace {
             task: hit.task.filter(|_| !multi),
             source: hit.source.filter(|_| !multi),
             image: hit.image.filter(|_| !multi),
+            point: (x, y),
             moved: multi,
         });
         self.dirty = true;
@@ -3339,6 +3370,12 @@ impl Workspace {
         let Some(press) = self.press else {
             return false;
         };
+        if press.image.is_some()
+            && let Some(held) = &mut self.press
+        {
+            let slop = self.viewport.map_or(1.0, |v| v.scale) * crate::app::CLICK_SLOP;
+            held.moved |= (x - press.point.0).abs() > slop || (y - press.point.1).abs() > slop;
+        }
         let Some(hit) = self.hit(x, y) else {
             return false;
         };
@@ -3354,7 +3391,11 @@ impl Workspace {
             (a, b)
         };
         if let Some(press) = self.press.as_mut() {
-            press.moved |= hit.offset != a;
+            press.moved |= if press.image.is_some() {
+                hit.image != press.image
+            } else {
+                hit.offset != a
+            };
         }
         if tab.selection != Some(selection) {
             tab.selection = Some(selection);
@@ -4592,6 +4633,43 @@ mod tests {
     /// images and its page shows placeholders, never when "always" is on or the page shows the
     /// images. A tab that may not load never draws an image another tab loaded, and allowing it
     /// shows the image from the cache without a new request.
+    #[test]
+    fn a_late_remote_download_stays_hidden_on_a_blocked_tab_until_allowed() {
+        let (url, requests) = image_server();
+        let dir = temp_dir("late-remote");
+        let text = format!("Heading\n\nA picture ![red]({url}) here.\n");
+        let allowed = write(&dir, "allowed.md", &text);
+        let blocked = write(&dir, "blocked.md", &text);
+        let mut ws = workspace();
+        ws.set_local_images(true);
+        let allowed_tab = ws.open(&allowed).unwrap();
+        assert!(!shows_red(&mut ws), "the first tab is still blocked");
+        ws.allow_remote(false);
+        assert!(
+            ws.fetcher.is_some(),
+            "allowing the first tab started the fetch"
+        );
+        let blocked_tab = ws.open(&blocked).unwrap();
+        assert!(!shows_red(&mut ws));
+        finish_downloads(&mut ws);
+        assert_eq!(ws.remote_blocked(), 1);
+        assert!(
+            !shows_red(&mut ws),
+            "the completion painted into the blocked tab"
+        );
+        assert!(
+            ws.nth_picture_hit(1).is_none(),
+            "the blocked picture can be zoomed"
+        );
+        ws.activate(allowed_tab);
+        assert!(shows_red(&mut ws));
+        ws.activate(blocked_tab);
+        assert!(!shows_red(&mut ws));
+        ws.allow_remote(false);
+        assert!(shows_red(&mut ws));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn the_remote_bar_and_the_page_agree() {
         let (url, hits) = image_server();
@@ -6463,6 +6541,31 @@ A line of text here.
     /// with `set_list_picture_cap(true)` undone the box is the item's whole text width and
     /// the click still names the picture (`capped: false`); with the click wiring undone the
     /// release is not a `Click::Picture`.
+    #[test]
+    fn the_picture_shot_counts_each_occurrence_once_in_reading_order() {
+        let dir = temp_dir("picture-occurrences");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets");
+        for name in ["first.png", "second.png"] {
+            std::fs::copy(fixtures.join("badge.png"), dir.join(name)).unwrap();
+        }
+        let path = write(
+            &dir,
+            "pictures.md",
+            "Here ![first](first.png) and ![second](second.png) on one line.\n\nAgain ![first again](first.png) below.\n",
+        );
+        let mut ws = workspace();
+        ws.open(&path).unwrap();
+        ws.paint(1000, 650, 1.0).unwrap();
+        let first = ws.nth_picture_hit(1).unwrap().id;
+        let second = ws.nth_picture_hit(2).unwrap().id;
+        assert_ne!(first, second);
+        assert_eq!(ws.nth_picture_hit(3).unwrap().id, first);
+        assert!(
+            ws.nth_picture_hit(4).is_none(),
+            "a picture was counted twice"
+        );
+    }
+
     #[test]
     fn a_picture_in_a_list_item_is_drawn_capped_and_a_click_gives_it_whole() {
         let dir = temp_dir("list-picture");

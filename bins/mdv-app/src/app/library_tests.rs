@@ -434,8 +434,8 @@ fn the_palette_keeps_the_group_name_in_a_notes_hint() {
 }
 
 /// A tab open of a note the library lists goes in the library's log of opens (`opened.ini`,
-/// shared with mdedit), and the window's times know it at once, so the "Last opened" sort
-/// shows it. The log is written on a worker, so the test waits for the file. The note opened
+/// shared with mdedit), and the window refreshes its times on the worker's success wake.
+/// The note opened
 /// here is the *second* one as written, so only the open time can put it first.
 #[test]
 fn an_open_of_a_listed_note_is_written_to_the_librarys_log() {
@@ -470,7 +470,10 @@ fn an_open_of_a_listed_note_is_written_to_the_librarys_log() {
     );
     // The window keeps it in its times: in Last opened the note opened is first, ahead of the
     // one never opened (which the manual order would have kept first).
+    let (log_tx, log_rx) = channel();
+    a.proxy = Some(LoopProxy::Test(log_tx));
     a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(opened)));
+    a.woken(log_rx.recv_timeout(Duration::from_secs(5)).unwrap());
     a.ui.notes
         .choose_sort(mdshared_app::library::order::Sort::Opened)
         .unwrap();
@@ -489,13 +492,8 @@ fn an_open_of_a_listed_note_is_written_to_the_librarys_log() {
     // The log in the library's folder has the note, as the path is written (forward slashes,
     // under the folder).
     let ini = lib.join("opened.ini");
-    let text = (0..2_000)
-        .find_map(|_| {
-            std::fs::read_to_string(&ini)
-                .ok()
-                .filter(|t| t.contains("a/Alpha.md"))
-        })
-        .unwrap_or_else(|| panic!("no log at {}", ini.display()));
+    let text = std::fs::read_to_string(ini).unwrap();
+    assert!(text.contains("a/Alpha.md"), "{text}");
     assert!(text.contains("[opened]"), "{text}");
     let _ = root;
 }
@@ -515,8 +513,7 @@ fn a_foreign_opened_ini_is_left_as_it_is_and_the_strip_says_so() {
     let (tx, rx) = channel();
     a.proxy = Some(LoopProxy::Test(tx));
     click(&mut a, Hit::PaneFace(1));
-    // A tab open of a listed note: the window's half puts it in the times at once, and its
-    // worker writes the log — which here it cannot.
+    // A tab open of a listed note asks its worker to write the log, which refuses it.
     let budget = lib.join("Personal/Budget.md");
     a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(budget)));
     let why = rx
@@ -534,6 +531,100 @@ fn a_foreign_opened_ini_is_left_as_it_is_and_the_strip_says_so() {
         "not replaced"
     );
     let _ = root;
+}
+
+#[test]
+fn a_refused_open_log_does_not_change_the_last_opened_sort() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("open-refused-sort");
+    std::fs::write(lib.join("opened.ini"), "someone else's file\n").unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx.clone()));
+    a.ws.set_note_events(move |event| {
+        let _ = tx.send(Wake::Note(event));
+    });
+    let alpha = row_of(&a, "Alpha note");
+    click(&mut a, Hit::NotesRow(alpha));
+    a.woken(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    a.woken(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert!(status(&a).contains("The open was not logged"));
+    a.notes_choose_sort(Sort::Opened);
+    assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
+}
+
+#[test]
+fn a_logged_open_reorders_the_current_last_opened_rows() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("open-resort");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    a.notes_choose_sort(Sort::Opened);
+    assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx.clone()));
+    a.ws.set_note_events(move |event| {
+        let _ = tx.send(Wake::Note(event));
+    });
+    let alpha = row_of(&a, "Alpha note");
+    click(&mut a, Hit::NotesRow(alpha));
+    a.woken(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while row_of(&a, "Beta note") < row_of(&a, "Alpha note") {
+        let Ok(wake) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+            break;
+        };
+        a.woken(wake);
+    }
+    assert!(
+        std::fs::read_to_string(lib.join("opened.ini"))
+            .unwrap()
+            .contains("a/Alpha.md")
+    );
+    assert!(
+        row_of(&a, "Alpha note") < row_of(&a, "Beta note"),
+        "the logged open did not move the row"
+    );
+}
+
+#[test]
+fn two_library_refusals_received_before_a_frame_are_both_shown() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("two-refusals");
+    std::fs::write(lib.join("library.ini"), "foreign sort\n").unwrap();
+    std::fs::write(lib.join("opened.ini"), "foreign log\n").unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    a.notes_choose_sort(Sort::Opened);
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(
+        lib.join("a/Alpha.md"),
+    )));
+    a.woken(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    a.compose();
+    assert_eq!(a.toasts.current().count(), 2, "one refusal hid the other");
+}
+
+#[test]
+fn a_refused_log_worker_start_is_reported_and_does_not_change_the_sort() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("open-thread-refused");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    super::library::REFUSE_OPEN_LOG_START.with(|refuse| refuse.set(true));
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(
+        lib.join("a/Alpha.md"),
+    )));
+    assert!(
+        status(&a).contains("test refused the thread"),
+        "{}",
+        status(&a)
+    );
+    assert!(!lib.join("opened.ini").exists());
+    a.notes_choose_sort(Sort::Opened);
+    assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
 }
 
 /// A file the library does not list is recorded nowhere: the window's handler writes no log
@@ -647,6 +738,10 @@ fn drag_library(name: &str) -> (PathBuf, PathBuf) {
 /// A drag of the row named `from` by `dy` px (the pointer's move while the button is down),
 /// through the real handlers: press, move, release.
 fn drag(a: &mut App, from: &str, dy: f32) {
+    drag_during(a, from, dy, || {});
+}
+
+fn drag_during(a: &mut App, from: &str, dy: f32, edit: impl FnOnce()) {
     let i =
         a.ui.notes
             .rows
@@ -659,10 +754,94 @@ fn drag(a: &mut App, from: &str, dy: f32) {
     a.pointer_moved(r.cx(), r.cy());
     a.left_press();
     assert!(a.ui.notes_drag.is_pressed(), "{from} is not held");
+    edit();
     a.pointer_moved(r.cx(), r.cy() + dy);
     a.left_release();
     a.ui.last_press = None;
     a.compose();
+}
+
+#[test]
+fn a_drag_will_not_copy_a_replaced_source_line_even_if_the_destination_lists_the_note() {
+    let (_, lib) = drag_library("drag-replaced-source");
+    let source = lib.join("aaa.md");
+    let destination = lib.join("zzz.md");
+    let edited = "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Other](<a/Beta.md>)\n";
+    let before = "# Kappa\n\n- [Mu note](<m/Mu.md>)\n- [Already here](<a/Alpha.md>)\n";
+    std::fs::write(&destination, before).unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag_during(&mut a, "Alpha note", 50.0, || {
+        std::fs::write(&source, edited).unwrap();
+    });
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), edited);
+    assert!(status(&a).contains("nothing was moved"), "{}", status(&a));
+}
+
+#[test]
+fn a_drag_does_not_overflow_the_destination_library_file() {
+    let (_, lib) = drag_library("drag-oversize");
+    let source = lib.join("aaa.md");
+    let destination = lib.join("zzz.md");
+    let original = std::fs::read(&source).unwrap();
+    let mut before = std::fs::read(&destination).unwrap();
+    // Leave just enough room that the existing UTF-8 BOM matters to the reader's limit.
+    let added = b"- [Alpha note](<a/Alpha.md>)\n".len();
+    before.resize(mdshared_app::library::MAX_FILE_BYTES - added + 2 - 3, b'x');
+    before.splice(..0, [0xef, 0xbb, 0xbf]);
+    std::fs::write(&destination, &before).unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag(&mut a, "Alpha note", 50.0);
+    assert_eq!(std::fs::read(&destination).unwrap().len(), before.len());
+    assert!(std::fs::read(&destination).unwrap() == before);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(status(&a).contains("too large"), "{}", status(&a));
+}
+
+#[test]
+fn a_refused_sort_keeps_manual_rows_and_dragging() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("sort-refused");
+    let ini = lib.join("library.ini");
+    std::fs::write(&ini, "someone else's file\n").unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    click(&mut a, Hit::NotesSort);
+    a.choose(Act::NotesSort(Sort::Name), false);
+    assert_eq!(a.ui.notes.sort(), Sort::Manual);
+    assert!(a.ui.notes.can_drag(row_of(&a, "Beta note")));
+    assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
+    assert!(status(&a).contains("The sort could not be kept"));
+    assert_eq!(
+        std::fs::read_to_string(&ini).unwrap(),
+        "someone else's file\n"
+    );
+}
+
+#[test]
+fn a_source_lost_after_the_destination_write_refreshes_the_rows_and_reports_the_copy() {
+    let (_, lib) = drag_library("drag-source-lost");
+    let source = lib.join("aaa.md");
+    let destination = lib.join("zzz.md");
+    let remove = source.clone();
+    crate::notes::test_gates::after_destination::set(move || {
+        std::fs::remove_file(remove).unwrap();
+    });
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag(&mut a, "Alpha note", 50.0);
+    assert!(
+        std::fs::read_to_string(&destination)
+            .unwrap()
+            .contains("a/Alpha.md")
+    );
+    assert!(!a.ui.notes.rows.iter().any(|r| r.label == "Beta note"));
+    assert!(row_of(&a, "Kappa") < row_of(&a, "Alpha note"));
+    let message = status(&a);
+    assert!(message.contains("Added to zzz.md"), "{message}");
+    assert!(message.contains("aaa.md"), "{message}");
 }
 
 /// In the Manual sort a note drags into the place between two rows of its own file: the line

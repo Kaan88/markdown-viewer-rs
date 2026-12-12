@@ -105,7 +105,7 @@ const WHEEL_LINES: f32 = 2.0;
 /// Pane wheel step, logical px per notch.
 const PANE_WHEEL: f32 = 90.0;
 /// Pointer travel that still counts as the same spot for a double click.
-const CLICK_SLOP: f32 = 4.0;
+pub(crate) const CLICK_SLOP: f32 = 4.0;
 /// The watcher follows the indexed notes of the open folder up to this many, so a note saved
 /// anywhere in it refreshes the backlinks. A larger folder is refreshed by the other wakes only.
 const WATCHED_NOTES: usize = 5_000;
@@ -155,6 +155,8 @@ pub enum Wake {
     Library(crate::notes::Found),
     /// The notes library's times were read on their thread (`notes.rs`).
     LibraryTimes,
+    /// The worker saved an open in this library's log.
+    LibraryLogged(PathBuf),
     /// The library's log of opens could not be written by its worker (`record_open`):
     /// the text says why, for the status strip.
     LibraryLog(String),
@@ -227,6 +229,8 @@ struct App {
     args: Args,
     ws: Workspace,
     ui: Ui,
+    /// A released picture click waiting to see whether it is part of a double click.
+    picture_click: Option<(mdview_render::ImageHit, Instant, crate::zoom::Origin)>,
     window: Option<Rc<Window>>,
     /// Where the window was before the editor's "Preview side by side" placed it, while it is
     /// still there.
@@ -455,6 +459,7 @@ impl App {
             args,
             ws,
             ui,
+            picture_click: None,
             window: None,
             tiling: Default::default(),
             placed_for: None,
@@ -687,6 +692,8 @@ impl App {
             self.full = true;
         }
         if pal != self.pal {
+            self.end_held();
+            self.ui.last_press = None;
             // A light/dark change crossfades from the frame the window shows now — still the old
             // palette's, since every frame draws into this one bitmap. Release any earlier
             // snapshot before copying it. Slides don't blend; neither does frosted chrome,
