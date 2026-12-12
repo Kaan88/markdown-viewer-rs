@@ -252,6 +252,10 @@ struct App {
     /// as the window is made and read only on the helper thread (`look_for_library`); `None`
     /// when this run has no library (a scratch or session-less run without `MDEDIT_SETTINGS`).
     library_settings: Option<PathBuf>,
+    /// The library has been looked for ([`App::library_found`]): an open before that waits
+    /// in `opens_waiting` for the folder to log it in.
+    library_looked: bool,
+    opens_waiting: Vec<(PathBuf, std::time::SystemTime)>,
     /// A file or folder dialog is open (off Windows, where it runs beside the window); a second
     /// request is ignored until its answer arrives.
     #[cfg(not(windows))]
@@ -472,6 +476,8 @@ impl App {
             surface: None,
             proxy: None,
             library_settings,
+            library_looked: false,
+            opens_waiting: Vec::new(),
             #[cfg(not(windows))]
             dialog_open: false,
             exporting: false,

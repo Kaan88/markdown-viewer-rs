@@ -1512,3 +1512,250 @@ fn the_empty_face_says_what_the_folder_was_at_the_last_read() {
     click(&mut a, Hit::NotesRefresh);
     assert_eq!(a.ui.notes.empty(), Some(crate::notes::NO_FOLDER));
 }
+
+/// Saves `text` over the library file named `name` each time a move is about to check that
+/// file's stamp for a write, from the `nth` such time on: mdedit saving it in the window
+/// between the pane's read and its write.
+fn save_before_write(lib: &Path, name: &'static str, nth: usize, text: &'static str) {
+    let file = lib.join(name);
+    let mut seen = 0;
+    crate::notes::test_gates::before_write::set(move |about_to_write| {
+        if about_to_write.file_name() == file.file_name() {
+            seen += 1;
+            if seen >= nth {
+                std::fs::write(&file, text).unwrap();
+            }
+        }
+    });
+}
+
+/// Release review 1: a group file saved by another program between the read and the write of
+/// a move in it is not written over. With the stamp check undone the move's text replaces
+/// the save and the new line is lost.
+#[test]
+fn a_group_file_saved_between_a_moves_read_and_write_is_not_overwritten() {
+    let (_, lib) = drag_library("stamp-same-file");
+    let saved = "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n- [Saved meanwhile](<a/New.md>)\n";
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    save_before_write(&lib, "aaa.md", 1, saved);
+    drag(&mut a, "Beta note", 44.0);
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), saved);
+    assert!(status(&a).contains("nothing was moved"), "{}", status(&a));
+    assert!(
+        a.ui.notes.rows.iter().all(|r| r.label != "Saved meanwhile"),
+        "the pane says to refresh; it does not read by itself"
+    );
+}
+
+/// The same for the file a note is dragged into: saved between its read and its write, it is
+/// left as saved and the source keeps its line.
+#[test]
+fn a_destination_saved_between_its_read_and_write_is_not_overwritten() {
+    let (_, lib) = drag_library("stamp-destination");
+    let saved = "# Kappa\n\n- [Mu note](<m/Mu.md>)\n- [Saved meanwhile](<m/New.md>)\n";
+    let source = std::fs::read_to_string(lib.join("aaa.md")).unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    save_before_write(&lib, "zzz.md", 1, saved);
+    drag(&mut a, "Alpha note", 50.0);
+    assert_eq!(std::fs::read_to_string(lib.join("zzz.md")).unwrap(), saved);
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), source);
+    assert!(
+        status(&a).contains("zzz.md changed on disk"),
+        "{}",
+        status(&a)
+    );
+}
+
+/// A source saved after its read and before the destination is written: nothing is written
+/// at all, where the unchecked move wrote the note into the destination first.
+#[test]
+fn a_source_saved_before_the_destination_write_stops_the_move() {
+    let (_, lib) = drag_library("stamp-source-early");
+    let saved = "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n- [Saved meanwhile](<a/New.md>)\n";
+    let destination = std::fs::read_to_string(lib.join("zzz.md")).unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    save_before_write(&lib, "aaa.md", 1, saved);
+    drag(&mut a, "Alpha note", 50.0);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("zzz.md")).unwrap(),
+        destination
+    );
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), saved);
+    assert!(
+        status(&a).contains("aaa.md changed on disk"),
+        "{}",
+        status(&a)
+    );
+}
+
+/// The source's second read, for the removal, is stamped too: a save between that read and
+/// the removal's write stays, and the strip says the note is now listed in both.
+#[test]
+fn a_source_saved_between_the_removals_read_and_write_is_not_overwritten() {
+    let (_, lib) = drag_library("stamp-source-late");
+    let saved = "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n- [Saved meanwhile](<a/New.md>)\n";
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // The first look at aaa.md is the one before the destination write; the second is the
+    // removal's.
+    save_before_write(&lib, "aaa.md", 2, saved);
+    drag(&mut a, "Alpha note", 50.0);
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), saved);
+    assert!(
+        std::fs::read_to_string(lib.join("zzz.md"))
+            .unwrap()
+            .contains("[Alpha note](<a/Alpha.md>)")
+    );
+    let message = status(&a);
+    assert!(message.contains("Added to zzz.md"), "{message}");
+    assert!(
+        message.contains("aaa.md changed on disk just then"),
+        "{message}"
+    );
+}
+
+/// The line a drop goes above is from the last load. When another note stands on that line
+/// of the destination now, the drop is refused: undone, Alpha was written above "Other".
+#[test]
+fn a_drop_above_a_line_that_is_now_another_note_is_refused() {
+    let (_, lib) = drag_library("before-other-file");
+    let edited = "# Kappa\n\n- [Other](<a/Beta.md>)\n- [Mu note](<m/Mu.md>)\n";
+    let source = std::fs::read_to_string(lib.join("aaa.md")).unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag_during(&mut a, "Alpha note", 50.0, || {
+        std::fs::write(lib.join("zzz.md"), edited).unwrap();
+    });
+    assert_eq!(std::fs::read_to_string(lib.join("zzz.md")).unwrap(), edited);
+    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), source);
+    assert!(
+        status(&a).contains("zzz.md changed on disk"),
+        "{}",
+        status(&a)
+    );
+}
+
+/// The same inside one file: the held note still stands on its line, but the note it was
+/// dropped above has been replaced by another.
+#[test]
+fn a_drop_in_its_own_file_above_a_line_that_is_now_another_note_is_refused() {
+    let (_, lib) = drag_library("before-same-file");
+    let file = lib.join("aaa.md");
+    std::fs::write(
+        &file,
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n- [Gamma note](<a/Gamma.md>)\n",
+    )
+    .unwrap();
+    let edited = "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Other](<a/Other.md>)\n- [Gamma note](<a/Gamma.md>)\n";
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    // Gamma up into Alpha's top half: the place above Alpha, line 4.
+    drag_during(&mut a, "Gamma note", -40.0, || {
+        std::fs::write(&file, edited).unwrap();
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+    assert!(status(&a).contains("nothing was moved"), "{}", status(&a));
+}
+
+/// The control for the test above: with the file as loaded, the same drag moves Gamma above
+/// Alpha.
+#[test]
+fn a_drop_above_the_note_shown_moves_the_note() {
+    let (_, lib) = drag_library("before-same-file-control");
+    let file = lib.join("aaa.md");
+    std::fs::write(
+        &file,
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n- [Gamma note](<a/Gamma.md>)\n",
+    )
+    .unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag(&mut a, "Gamma note", -40.0);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Gamma note](<a/Gamma.md>)\n- [Alpha note](<a/Alpha.md>)\n"
+    );
+}
+
+/// Release review 3: an open is logged when the Notes face was never shown in this window,
+/// so the library was never read here: the worker reads it for its listing. Undone, the
+/// open returned at once and no wake ever came.
+#[test]
+fn an_open_is_logged_when_the_library_was_never_read_in_this_window() {
+    let (_, lib) = drag_library("opened-unread");
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    assert!(a.ui.notes.library().is_none(), "the face was never shown");
+    let alpha = lib.join("a/Alpha.md");
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(alpha)));
+    assert!(matches!(receive_wake(&rx), Wake::LibraryLogged(_)));
+    let log = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    assert!(log.contains("a/Alpha.md"), "{log}");
+    // A file the library does not list is still not logged, and nothing is said.
+    let outside = lib.parent().unwrap().join("Outside.md");
+    std::fs::write(&outside, "# Outside\n").unwrap();
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(outside)));
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    let after = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    assert_eq!(after, log);
+}
+
+/// A launch from Explorer: the file is open before the loop's sink is named and before the
+/// library has been looked for. The open is told when the sink is named, waits for the
+/// look, and is logged with the time it was opened at. Undone, either the sink never heard
+/// of it or the open was dropped for want of a library.
+#[test]
+fn a_launch_files_open_is_logged_once_the_library_is_found() {
+    let (_, lib) = drag_library("opened-launch");
+    let alpha = lib.join("a/Alpha.md");
+    // No library known yet, as a window is before its look comes back.
+    let mut a = app(&[]);
+    a.ws.open(&alpha).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx.clone()));
+    a.ws.set_note_events(move |event| {
+        let _ = tx.send(Wake::Note(event));
+    });
+    let told = receive_wake(&rx);
+    assert!(
+        matches!(&told, Wake::Note(crate::workspace::NoteEvent::Opened(p))
+            if mdshared_app::paths::same_path(p, &alpha))
+    );
+    a.woken(told);
+    assert!(
+        !lib.join("opened.ini").exists(),
+        "no library to log it in yet"
+    );
+    a.library_found(crate::notes::find_library_in(Some(lib.clone())));
+    assert!(matches!(receive_wake(&rx), Wake::LibraryLogged(_)));
+    let log = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    assert!(log.contains("a/Alpha.md"), "{log}");
+    // An open after a look that found no library is dropped, not kept for ever.
+    let mut none = app(&[]);
+    none.library_found(crate::notes::find_library_in(None));
+    none.woken(Wake::Note(crate::workspace::NoteEvent::Opened(alpha)));
+    assert!(none.opens_waiting.is_empty());
+}
+
+/// A dragged group writes only the groups' order: a sort another program chose since the
+/// library was read here stays in `library.ini`, and the pane reads it back. Undone
+/// (`Order::write`), the file said `sort=manual` again.
+#[test]
+fn a_dragged_group_keeps_a_sort_written_since_the_read() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("drag-group-merged");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag_during(&mut a, "Zeta", 134.0, || {
+        std::fs::write(lib.join("library.ini"), "[library]\nsort=name\n").unwrap();
+    });
+    assert_eq!(
+        std::fs::read_to_string(lib.join("library.ini")).unwrap(),
+        "[library]\nsort=name\ngroup=zzz.md\ngroup=aaa.md\n"
+    );
+    assert_eq!(a.ui.notes.sort(), Sort::Name);
+}

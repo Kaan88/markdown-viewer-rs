@@ -48,6 +48,23 @@ fn a_copy_is_confirmed_with_a_tick() {
     assert!(!note.plain && note.action.is_none());
 }
 
+/// A print that could not open the browser says so with the warning sign, as a toast that
+/// stands alone (release review 5). Undone (`set_status`), the toast has no glyph and is plain.
+#[test]
+fn a_print_failure_has_a_warning_sign() {
+    let mut a = app(&["showcase.md"]);
+    a.exporting = true;
+    a.export_progress(export::Progress::Failed(export::FAILED_PRINT));
+    assert!(!a.exporting);
+    let s = a.ws.status_line().expect("the failure is said").clone();
+    assert_eq!(s.text, "Could not open the browser to print");
+    assert_eq!(s.glyph, Some(mdshared_ui::glyph::WARN));
+    assert!(!s.stack && s.action.is_none());
+    a.compose();
+    let (_, note, ..) = &a.toast_frame[0];
+    assert!(!note.plain, "drawn with its sign");
+}
+
 /// A refusal says so with a warning sign, in the place of the toasts showing.
 #[test]
 fn a_refusal_has_a_warning_sign() {

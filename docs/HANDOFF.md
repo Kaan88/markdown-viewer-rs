@@ -11,6 +11,84 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, not released)
+
+The sorted list is the last comment on #25. This branch began at `origin/main` (`e340a36`)
+and fixes mdview's items; the toolkit's (its unbounded `put_note` and `own::read`,
+`Order::write` over a newer file, floated pictures sharing a link) came with the pin, below.
+The version is still 1.3.0: the release commit bumps it.
+
+- **The pin moved** from `2344308d` to `9d016e82ca1371ff24ac3bd4a5b3b6d0fa561109` (the
+  toolkit's main, #382 over #380) in the eight keys of `bins/mdv-app/Cargo.toml` and the
+  three of `bins/mdv-bench/Cargo.toml`; `Cargo.lock` moves the ten toolkit source revisions
+  and no other line. No override of the toolkit was there to remove (`[patch.crates-io]`
+  is the winit and softbuffer forks, which stay). No deprecation and no new warning. What
+  the range holds: #380 per-part keep in filing (`parts`, `runs`; mdview calls neither); #382
+  `library::read_text_bounded` and `files::read_bounded`, `Order::write_merged`, `put_note`
+  refusing a library file over `MAX_FILE_BYTES` (or a note that would make it so) and never
+  writing over a file made at the last instant, `library.ini` / `opened.ini` read through
+  the limit, and `hit_test` giving each floated picture its own link. The one **action**
+  item, `write_merged` for an application that shares a library folder, is taken:
+  `choose_sort` and `move_group` write with `Order::write_merged(dir, &self.order)`,
+  `self.order` being the order last read or written, and `choose_sort` keeps what was
+  written. `library_text` reads through `library::read_text_bounded`; mdview's own
+  `read_bounded` is gone. After merging, the toolkit's `docs/CATALOGUE.md` sibling table
+  wants a pull request naming mdview at `9d016e82` (CLAUDE.md, step 5): not sent.
+
+- **A library move never writes over a save** (High 1). `library_text` returns the file's
+  `FileStamp` with its text, and `write_library_text` checks it again just before
+  `files::replace`: a group file that mdedit or another program saved in between is left as
+  saved, and the strip says "changed on disk just then … Refresh and drag it once more".
+  Between two files the source's stamp is looked at once more before the destination is
+  written, and the removal's own read is stamped too (a save there leaves the note listed in
+  both, and the strip says so). The note a drop goes above (`drop.before`, a line number of
+  the last load) must still be that note in the text just read, or the drop is refused.
+  The window is narrowed, not closed: the stamp is the file's modification time and size, so
+  a save of the same length inside the clock's step, or one between the last look and the
+  rename, is still written over.
+- **Back and Forward are not opens** (review of `aaf6da1`): `travel` goes through
+  `open_as(path, false)`, and `open` of the tab already showing counts nothing, so neither
+  an Alt+Left onto a library note nor the editor asking for the file in view writes
+  `opened.ini`.
+- **Library files are read bounded** (High 2). `library_text` reads through the toolkit's
+  `library::read_text_bounded`: a file over `library::MAX_FILE_BYTES` is refused ("… is too
+  large for the library to read.") and never read past the limit.
+- **"Last opened" takes every open** (Medium 3). An open is logged when the Notes face was
+  never shown (the log worker reads the library for its listing); an open before the library
+  has been looked for waits in `App::opens_waiting` and is logged, with its own time, when
+  `library_found` runs; `Workspace` keeps the events of before `set_note_events` (64 at
+  most) and tells them when the sink is named, which is how a launch's files arrive; and
+  `open` of a file that already has a tab is an open.
+- **An open counts when its file was read** (Low). In a window `count_open` (Recent, the
+  log's event, the macOS recent list) runs when the worker's text arrives, so an open whose
+  read fails there is in neither. In-line opens count at once, as before.
+- **The background load** (Medium 4). A change seen while a read was under way that then
+  failed reads the file once more while it is there (`Load` and `Reload`); F5 on a tab
+  still loading starts its read again for the same purpose; `live_text` takes a tab that is
+  still loading and lets its read go.
+- **Smaller**: an export or print failure has the warning sign (`ws.warn`); `check_readable`
+  refuses what is not a file (Linux and macOS, where a folder opens); `Drop for Notes`
+  cancels the times read; the 1.4.0 notes give the pin range `7613c96` → `2344308d` and list
+  the sixteen shots they left out; CLAUDE.md no longer says there is no CI.
+- **Tests**: 21 new ones (`back_and_forward_are_not_opens` failed with its fix undone; two for the merged `library.ini` write, both failed with
+  `Order::write` put back). Eighteen failed with their fix undone; the other two are a control
+  (`a_drop_above_the_note_shown_moves_the_note`) and `a_folder_is_not_readable_as_a_file`,
+  which passes on Windows either way. `a_ticked_task_box_tells_…` now expects the open
+  before the write.
+- **Checks** (Windows): `cargo fmt --all --check` and release Clippy with `-D warnings`
+  clean; `cargo test --release --workspace` 557 passed, 2 ignored, none failed, all run
+  again at the pin `9d016e82`. All 234 PNGs of `tests/shots.sh` are byte-identical between
+  `e340a36` and this branch, before the pin moved and after it, and every run passed
+  `shots-check.sh`; no shot shows a print failure or two floated pictures, so none changed.
+- **Not verified**: anything in a real window (the interface is the owner's to look at),
+  Linux and macOS, and the `is_file` refusal on a system where a folder opens.
+- **Left**: `--scroll` on a tab still loading (the remembered place still wins when the text
+  arrives; a follow already waits, as `Reveal::Line`); the blank frame on a hand-over, which
+  needs a real window; the detached helper threads at exit; tests for the legacy print
+  cleanup and a worker's panic.
+
+---
+
 ## The pin `2344308d`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, not released)
 
 This branch enables the toolkit's list-picture cap (#366) and adopts the library writer
