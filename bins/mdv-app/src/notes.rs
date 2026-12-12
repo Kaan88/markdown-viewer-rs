@@ -18,6 +18,7 @@ use crate::chrome::{Ctx, glyph};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::ui::{Hit, Scroller, Side, Ui};
 use crate::workspace::Workspace;
+use mdshared_app::files::FileStamp;
 use mdshared_app::job::Job;
 use mdshared_app::library::order::{self, Order, Sort};
 use mdshared_app::library::put::{self, PutError};
@@ -72,7 +73,8 @@ pub fn not_added(file: &Path, why: &PutError) -> String {
 /// Why the reader's choice of sort could not be kept in `library.ini` (the folder may not be
 /// writable), or why the file there was left as it is: one that is not the library apps' own
 /// — someone else's file, or not UTF-8 text — is not replaced (the toolkit's F17), so the
-/// sort cannot be kept in it. The choice shows in this window all the same.
+/// sort cannot be kept in it. A refused choice changes nothing here either: the tick and
+/// the rows stay in the sort the library was in ([`Notes::choose_sort`]).
 pub fn sort_not_kept(dir: &Path, why: &std::io::Error) -> String {
     if why.kind() == std::io::ErrorKind::InvalidData {
         return format!(
@@ -112,15 +114,55 @@ fn name_of(file: &Path) -> String {
 /// byte order mark (kept for the write). A file that is not UTF-8 text (another code page, or
 /// UTF-16) is refused, as adding a note refuses it: written back it would change every letter
 /// outside ASCII.
-fn library_text(file: &Path) -> Result<(String, bool), String> {
-    let bytes = std::fs::read(file)
-        .map_err(|e| format!("The library file {} could not be read: {e}", name_of(file)))?;
+///
+/// The read is bounded: a file over the library's limit ([`library::MAX_FILE_BYTES`]) is
+/// refused from its length, before a byte of it is read or decoded, and one that grows under
+/// the read is cut off one byte past the limit and refused there. The stamp is the file's as
+/// the read found it: [`write_library_text`] takes it back and writes only while it holds.
+fn library_text(file: &Path) -> Result<LibraryText, String> {
+    let stamp = mdshared_app::files::stamp(file);
+    let bytes = read_bounded(file, library::MAX_FILE_BYTES)
+        .map_err(|e| format!("The library file {} could not be read: {e}", name_of(file)))?
+        .ok_or_else(|| format!("{} is too large for the library to read.", name_of(file)))?;
+    // A save that landed during the read: the bytes may be half of it.
+    if mdshared_app::files::stamp(file) != stamp {
+        return Err(changed_under_you(file));
+    }
     let utf16 = mdshared_app::files::utf16_marked(&bytes);
     let (text, invalid) = mdshared_app::files::decode(&bytes);
     if utf16 || invalid {
         return Err(not_text(file));
     }
-    Ok((text.into_owned(), bytes.starts_with(&[0xEF, 0xBB, 0xBF])))
+    Ok(LibraryText {
+        text: text.into_owned(),
+        bom: bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+        stamp,
+    })
+}
+
+/// A library file as [`library_text`] read it.
+#[derive(Debug)]
+struct LibraryText {
+    text: String,
+    bom: bool,
+    /// The file's stamp at the read: what a write of it is checked against.
+    stamp: FileStamp,
+}
+
+/// The bytes of `file` when it holds at most `limit` of them, `None` when it holds more. No
+/// more than `limit + 1` bytes are ever read, whatever the file's length says or becomes.
+fn read_bounded(file: &Path, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let opened = std::fs::File::open(file)?;
+    let len = opened.metadata()?.len();
+    if len > limit as u64 {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    opened
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() <= limit).then_some(bytes))
 }
 
 fn check_library_text_size(file: &Path, text: &str, bom: bool) -> Result<(), String> {
@@ -135,9 +177,22 @@ fn check_library_text_size(file: &Path, text: &str, bom: bool) -> Result<(), Str
 
 /// Writes a library file's new text, with the byte order mark it had, through
 /// `files::replace`: a temporary name of its own beside the file, the file's permissions kept,
-/// and nothing left behind when it fails.
-fn write_library_text(file: &Path, text: &str, bom: bool) -> Result<(), String> {
+/// and nothing left behind when it fails. `read` is the file's stamp when the text this one
+/// was made from was read: a file that is no longer that one (mdedit, or another program,
+/// saved it in between) is not written over, and `changed` says so.
+fn write_library_text(
+    file: &Path,
+    text: &str,
+    bom: bool,
+    read: FileStamp,
+    changed: impl FnOnce() -> String,
+) -> Result<(), String> {
     check_library_text_size(file, text, bom)?;
+    #[cfg(test)]
+    test_gates::before_write::run(file);
+    if mdshared_app::files::stamp(file) != read {
+        return Err(changed());
+    }
     let mut bytes = Vec::with_capacity(text.len() + 3);
     if bom {
         bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
@@ -187,12 +242,14 @@ fn remove_moved_note(
     path: &Path,
     original: &str,
 ) -> Result<(), String> {
-    let (text, bom) = library_text(file)?;
+    let LibraryText { text, bom, stamp } = library_text(file)?;
     if source_line(&text, line) != Some(original) {
         return Err("The original line changed on disk.".into());
     }
     let removed = source_without_note(&text, dir, line, path)?;
-    write_library_text(file, &removed, bom)
+    write_library_text(file, &removed, bom, stamp, || {
+        format!("{} changed on disk just then.", name_of(file))
+    })
 }
 
 fn not_text(file: &Path) -> String {
@@ -273,7 +330,11 @@ pub struct Found {
 /// on a helper thread once it runs ([`Notes::found`] takes the answer), so a folder on a share
 /// that does not answer holds no frame (audit 4, E12).
 pub fn find_library(settings: Option<&Path>) -> Found {
-    let dir = library_dir(settings);
+    find_library_in(library_dir(settings))
+}
+
+/// [`find_library`] for the folder the settings named.
+pub(crate) fn find_library_in(dir: Option<PathBuf>) -> Found {
     let available = dir.as_deref().is_some_and(Path::is_dir);
     Found { dir, available }
 }
@@ -358,6 +419,16 @@ pub struct Notes {
     /// What the face says with no rows, as the folder was when the library was last read: the
     /// drawing asks the disk nothing (audit 4, E12).
     no_rows: &'static str,
+}
+
+/// A window that closes while the notes' times are read lets that read go: its thread is
+/// asked to stop, and does at its next look, rather than finish a result nobody will take.
+impl Drop for Notes {
+    fn drop(&mut self) {
+        if let Some(job) = self.times_job.take() {
+            job.cancel();
+        }
+    }
 }
 
 impl Notes {
@@ -480,11 +551,15 @@ impl Notes {
             move || wake(),
             move |cancel, _| {
                 if cancel.cancelled() {
+                    #[cfg(test)]
+                    crate::notes::test_gates::work_ended(&library.dir, true);
                     return None;
                 }
                 #[cfg(test)]
                 crate::notes::test_gates::hold_work(&library.dir);
                 let times = Times::read(&library);
+                #[cfg(test)]
+                crate::notes::test_gates::work_ended(&library.dir, cancel.cancelled());
                 (!cancel.cancelled()).then_some((library.dir.clone(), times))
             },
         );
@@ -767,10 +842,29 @@ impl Notes {
         };
         let to_file = PathBuf::from(&group_row.key);
         let dir = library.dir.clone();
+        // The note the rows show on the line the drop goes above. The line is from the last
+        // load: in the file as it is now, it must still be that note, or the drop would land
+        // above another.
+        let shown_before = drop.before.map(|before| {
+            let shown = self.rows[drop.group + 1..]
+                .iter()
+                .take_while(|r| r.kind != Kind::Group)
+                .find_map(|r| match &r.kind {
+                    Kind::Note { path, line, .. } if *line == before => Some(path.clone()),
+                    _ => None,
+                });
+            (before, shown)
+        });
+        let before_is_shown = |text: &str, dir: &Path| match &shown_before {
+            None => true,
+            Some((before, Some(shown))) => note_at(text, dir, *before, shown),
+            Some((_, None)) => false,
+        };
         if mdshared_app::paths::same_path(&to_file, file) {
-            let (text, bom) = library_text(file)?;
-            // The line is checked where it stands, in the text just read.
-            if !note_at(&text, &dir, *line, path) {
+            let LibraryText { text, bom, stamp } = library_text(file)?;
+            // The line is checked where it stands, in the text just read, and so is the
+            // note it is dropped above: the line number is from the last load.
+            if !note_at(&text, &dir, *line, path) || !before_is_shown(&text, &dir) {
                 return Err(changed_under_you(file));
             }
             let new = match drop.before {
@@ -790,14 +884,18 @@ impl Notes {
             {
                 return Err(read_back(file));
             }
-            write_library_text(file, &new, bom)?;
+            write_library_text(file, &new, bom, stamp, || changed_under_you(file))?;
             self.load();
             Ok(())
         } else {
             // The note as its own file has it on that line, so the move keeps the link as
             // it was written (the toolkit's F5): brackets, `%20`, a relative path out of
             // the folder, a backslash — none is rebuilt from the title and the path.
-            let (from_text, from_bom) = library_text(file)?;
+            let LibraryText {
+                text: from_text,
+                bom: from_bom,
+                stamp: from_stamp,
+            } = library_text(file)?;
             let Some(original) = source_line(&from_text, *line) else {
                 return Err(changed_under_you(file));
             };
@@ -814,7 +912,14 @@ impl Notes {
             };
             // The new place first, then the old line goes, so that whatever
             // goes wrong the note is listed somewhere.
-            let (to_text, to_bom) = library_text(&to_file)?;
+            let LibraryText {
+                text: to_text,
+                bom: to_bom,
+                stamp: to_stamp,
+            } = library_text(&to_file)?;
+            if !before_is_shown(&to_text, &dir) {
+                return Err(changed_under_you(&to_file));
+            }
             let added = match drop.before {
                 Some(before) => order::add_written_before(&to_text, before, &written),
                 None => library::add_written_in_group(&to_text, &drop.section, &written),
@@ -835,7 +940,16 @@ impl Notes {
             {
                 return Err(read_back(&to_file));
             }
-            write_library_text(&to_file, &added, to_bom)?;
+            // The source is looked at once more before anything is written: one that
+            // changed since its read would leave the note listed twice.
+            #[cfg(test)]
+            test_gates::before_write::run(file);
+            if mdshared_app::files::stamp(file) != from_stamp {
+                return Err(changed_under_you(file));
+            }
+            write_library_text(&to_file, &added, to_bom, to_stamp, || {
+                changed_under_you(&to_file)
+            })?;
             #[cfg(test)]
             test_gates::after_destination::run();
             let removed = remove_moved_note(file, &dir, *line, path, original);
@@ -1250,6 +1364,19 @@ pub(crate) mod test_gates {
         }
     }
 
+    /// How each read's work ended, by its library folder: whether it had been cancelled.
+    static ENDED: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn work_ended(dir: &Path, cancelled: bool) {
+        ENDED.lock().unwrap().push((dir.to_path_buf(), cancelled));
+    }
+
+    /// Whether the read of `dir`'s times ended cancelled; `None` while none has ended.
+    pub(crate) fn work_ended_cancelled(dir: &Path) -> Option<bool> {
+        let ended = ENDED.lock().unwrap();
+        ended.iter().find(|(d, _)| d == dir).map(|(_, c)| *c)
+    }
+
     /// The poll's gate between its looks, as the toolkit's own F14 hook is: set on the
     /// thread that polls, run once.
     pub(crate) mod poll {
@@ -1266,6 +1393,30 @@ pub(crate) mod test_gates {
         pub(crate) fn run() {
             if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
                 f();
+            }
+        }
+    }
+
+    /// Runs just before a library file's stamp is checked for its write, with the file: a
+    /// test saves the file there, as mdedit would between the pane's read and its write.
+    pub(crate) mod before_write {
+        use std::cell::RefCell;
+        use std::path::Path;
+
+        type Edit = Box<dyn FnMut(&Path)>;
+        thread_local! {
+            static EDIT: RefCell<Option<Edit>> = const { RefCell::new(None) };
+        }
+
+        pub(crate) fn set(f: impl FnMut(&Path) + 'static) {
+            EDIT.with(|edit| *edit.borrow_mut() = Some(Box::new(f)));
+        }
+
+        pub(crate) fn run(file: &Path) {
+            let taken = EDIT.with(|edit| edit.borrow_mut().take());
+            if let Some(mut f) = taken {
+                f(file);
+                EDIT.with(|edit| *edit.borrow_mut() = Some(f));
             }
         }
     }
@@ -1400,6 +1551,29 @@ mod tests {
         assert_eq!(
             not_added(&file, &PutError::Io("denied".into())),
             "The library file could not be written: denied"
+        );
+    }
+
+    /// Release review 2: a library file over the limit is refused from its length, before
+    /// it is read whole and decoded. Undone (`std::fs::read`, the size checked at the write)
+    /// the oversized file reads as text.
+    #[test]
+    fn a_library_file_over_the_limit_is_refused_and_never_read_past_it() {
+        let s = scratch("bounded");
+        let file = s.join("Big.md");
+        std::fs::write(&file, vec![b'x'; library::MAX_FILE_BYTES + 1]).unwrap();
+        let why = library_text(&file).expect_err("refused");
+        assert_eq!(why, "Big.md is too large for the library to read.");
+        std::fs::write(&file, vec![b'x'; library::MAX_FILE_BYTES]).unwrap();
+        let read = library_text(&file).expect("at the limit it is read");
+        assert_eq!(read.text.len(), library::MAX_FILE_BYTES);
+        assert_eq!(read.stamp, mdshared_app::files::stamp(&file));
+        // The reader itself, with a small limit: over it nothing comes back.
+        std::fs::write(&file, b"123456789").unwrap();
+        assert_eq!(read_bounded(&file, 8).unwrap(), None);
+        assert_eq!(
+            read_bounded(&file, 9).unwrap().as_deref(),
+            Some(&b"123456789"[..])
         );
     }
 
@@ -1666,6 +1840,30 @@ mod tests {
             std::fs::read_to_string(lib.join("library.ini")).unwrap(),
             foreign,
             "not replaced"
+        );
+    }
+
+    /// A `Notes` dropped while its times are read (the window closed) cancels that read.
+    /// Undone — no `Drop` — the read's work ends not cancelled.
+    #[test]
+    fn dropping_the_notes_cancels_the_read_of_the_times() {
+        use std::sync::mpsc::channel;
+        let s = scratch("times-drop");
+        let lib = s.join("library");
+        library_at(&lib);
+        let (tx, rx) = channel();
+        let mut n = Notes::new(Some(lib.clone()));
+        n.set_times_wake(move || _ = tx.send(()));
+        let open_work = crate::notes::test_gates::arm_work(&lib);
+        n.show(true);
+        assert_eq!(n.times_reads_started, 1, "the read is on its thread");
+        drop(n);
+        drop(open_work);
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the read ended");
+        assert_eq!(
+            crate::notes::test_gates::work_ended_cancelled(&lib),
+            Some(true)
         );
     }
 

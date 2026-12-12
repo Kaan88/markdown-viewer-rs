@@ -271,13 +271,17 @@ impl NoteAction {
 /// [`Workspace::set_note_events`] names, on the thread that did it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoteEvent {
-    /// A tab opened the file (`open`): the library's log of opens writes it down, so the
-    /// "Last opened" sort shows it at once.
+    /// A tab opened the file, or `open` showed the tab that already had it: the library's
+    /// log of opens writes it down, so the "Last opened" sort shows it at once. A file read
+    /// on a worker is told when its text arrives; one whose read fails is never told.
     Opened(PathBuf),
     /// The workspace wrote the file (a task box ticked): the library's times look at it
     /// again, so its age is what the file is now.
     Saved(PathBuf),
 }
+
+/// How many [`NoteEvent`]s are kept for a sink not named yet.
+const NOTE_EVENTS_KEPT: usize = 64;
 
 /// Something to bring into view once the tab has a layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -649,6 +653,8 @@ pub struct Workspace {
     /// Told when the workspace opens a tab or writes a file, so the window keeps the notes
     /// library's times right (`NoteEvent`). Called on the thread that did it.
     note_events: Option<Arc<dyn Fn(NoteEvent) + Send + Sync>>,
+    /// What there was to tell before a sink was named ([`Workspace::set_note_events`]).
+    note_events_waiting: Vec<NoteEvent>,
     /// A newer version found, being installed, or installed, and whether its bar is closed.
     updates: Updates,
     /// Last time's crash report, offered on a bar until the reader answers it.
@@ -728,6 +734,7 @@ impl Workspace {
             pending_task: None,
             library_offered: false,
             note_events: None,
+            note_events_waiting: Vec::new(),
             updates: Updates::default(),
             crash: None,
             notes: notes::Notes::new(),
@@ -1066,8 +1073,11 @@ impl Workspace {
     pub fn open(&mut self, path: &Path) -> Result<usize, String> {
         let path = untitled_key(path).unwrap_or_else(|| canonical_or_absolute(path));
         if let Some(index) = self.tabs.iter().position(|t| same_file(&t.path, &path)) {
-            note_native_recent(&path);
-            self.recents.add(path);
+            // Opened again: it counts as an open (Recent, the library's "Last opened"),
+            // unless its first read is still under way, which counts it when it arrives.
+            if !self.tabs[index].is_opening() {
+                self.count_open(&path);
+            }
             self.activate(index);
             self.persist();
             return Ok(index);
@@ -1101,12 +1111,13 @@ impl Workspace {
                 return Err(text);
             }
         }
+        // A file read on a worker is counted when its text arrives (`load`'s `apply`): a
+        // read that fails there closes the tab, and the file was never opened.
+        let counted = !tab.is_loading();
         self.tabs.push(tab);
-        // The library's log of opens writes the open down (the window keeps the times right).
-        self.note_event(NoteEvent::Opened(path.clone()));
-        // macOS: the Dock icon's menu and Recent Items list it too.
-        note_native_recent(&path);
-        self.recents.add(path);
+        if counted {
+            self.count_open(&path);
+        }
         self.relabel();
         let index = self.tabs.len() - 1;
         self.activate(index);
@@ -1470,7 +1481,14 @@ impl Workspace {
             return false;
         }
         if tab.doc.is_none() {
-            self.load(index);
+            // F5 on a tab whose first read is still under way reads the file again, for the
+            // same purpose: the read under way may be held by a file that is not coming.
+            match tab.pending.as_ref().map(load::Pending::kind) {
+                Some(kind) if manual => {
+                    self.start_load(index, kind);
+                }
+                _ => self.load(index),
+            }
             self.dirty = true;
             return true;
         }
@@ -1619,8 +1637,9 @@ impl Workspace {
     // ---- live text from the editor -----------------------------------------------------------
 
     /// The editor sent the text of `path` as it has it now, unsaved changes included, and the
-    /// line the caret is on. Only an open tab whose file is loaded takes it: nothing is opened,
-    /// no tab is switched. The text waits for the next frame ([`apply_live`](Self::apply_live)),
+    /// line the caret is on. Only an open tab takes it, loaded or with its file still being
+    /// read (the text is newer than the file: that read is let go): nothing is opened, no tab
+    /// is switched. The text waits for the next frame ([`apply_live`](Self::apply_live)),
     /// and a newer one replaces it, so a burst costs one parse. False when no tab takes it.
     ///
     /// The tab then shows this text instead of the file's until it is told `live_text` is over
@@ -1631,11 +1650,21 @@ impl Workspace {
         let Some(tab) = self
             .tabs
             .iter_mut()
-            .find(|t| t.doc.is_some() && same_file(&t.path, &path))
+            .find(|t| (t.doc.is_some() || t.pending.is_some()) && same_file(&t.path, &path))
         else {
             return false;
         };
         tab.live_pending = Some((text, line));
+        // A first read under way would arrive older than this text: it is let go. An open's
+        // read is the one that counts the file as opened, so that is done here.
+        let opening = tab.doc.is_none() && tab.is_opening();
+        if tab.doc.is_none() {
+            tab.pending = None;
+        }
+        if opening {
+            let path = tab.path.clone();
+            self.count_open(&path);
+        }
         self.dirty = true;
         true
     }
@@ -1982,14 +2011,35 @@ impl Workspace {
     /// Tells the window when the workspace opens a tab or writes a file, so it can keep the
     /// notes library's "last opened" and ages right. Only a write of the reader's yes reaches
     /// it (a task box ticked); opens are all told.
+    ///
+    /// What happened before this call is told now, in its order: the files a launch opened
+    /// are open before the loop that takes the events exists.
     pub fn set_note_events(&mut self, sink: impl Fn(NoteEvent) + Send + Sync + 'static) {
+        for event in std::mem::take(&mut self.note_events_waiting) {
+            sink(event);
+        }
         self.note_events = Some(Arc::new(sink));
     }
 
-    fn note_event(&self, event: NoteEvent) {
-        if let Some(sink) = self.note_events.as_ref() {
-            sink(event);
+    fn note_event(&mut self, event: NoteEvent) {
+        match self.note_events.as_ref() {
+            Some(sink) => sink(event),
+            // Nobody to tell yet. A run that never names a sink (a shot, a test) keeps a
+            // few and no more.
+            None if self.note_events_waiting.len() < NOTE_EVENTS_KEPT => {
+                self.note_events_waiting.push(event);
+            }
+            None => {}
         }
+    }
+
+    /// The file at `path` is open in a tab, read: the library's log of opens writes it down
+    /// (the window keeps the times right), and Recent lists it — on macOS the Dock icon's
+    /// menu and Recent Items too.
+    pub(crate) fn count_open(&mut self, path: &Path) {
+        self.note_event(NoteEvent::Opened(path.to_path_buf()));
+        note_native_recent(path);
+        self.recents.add(path.to_path_buf());
     }
 
     /// Whether the reader already said yes to adding a file to the notes library.
@@ -6116,7 +6166,7 @@ mod tests {
         let mut ws = workspace();
         ws.set_edit_always(true);
         // The open of the file itself is told first (an event of its own): the sink is set
-        // after it, so the channel holds only the write.
+        // after it and is told of it then, so the channel holds the open, then the write.
         ws.open(&file).unwrap();
         assert!(ws.paint(800, 600, 1.0).is_some());
         let block = (0..800)
@@ -6129,6 +6179,7 @@ mod tests {
             .expect("a task box under some point");
         let (send, told) = std::sync::mpsc::channel();
         ws.set_note_events(move |e| _ = send.send(e));
+        assert_eq!(told.try_recv(), Ok(NoteEvent::Opened(file.clone())));
         assert_eq!(ws.click_task(block), TaskClick::Toggled);
         assert_eq!(
             told.recv_timeout(Duration::from_secs(10)).unwrap(),

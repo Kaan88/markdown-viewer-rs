@@ -27,7 +27,7 @@ const WORKING: &str = "Exporting…";
 const PRINT_WORKING: &str = "Preparing to print…";
 const PRINT_OPENED: &str = "Opened in the browser to print";
 const FAILED_WRITE: &str = "Could not save the HTML file";
-const FAILED_PRINT: &str = "Could not open the browser to print";
+pub(super) const FAILED_PRINT: &str = "Could not open the browser to print";
 const FAILED_NO_FOLDER: &str = "No private folder to print from";
 const BUSY: &str = "Another export is still running";
 
@@ -396,9 +396,11 @@ impl App {
                 self.exporting = false;
                 self.ws.set_status(PRINT_OPENED);
             }
+            // A failure — the file not written, the browser not opened to print — has the
+            // warning sign, as every refusal has.
             Progress::Failed(message) => {
                 self.exporting = false;
-                self.ws.set_status(message);
+                self.ws.warn(message);
             }
             Progress::Cancelled => self.exporting = false,
         }

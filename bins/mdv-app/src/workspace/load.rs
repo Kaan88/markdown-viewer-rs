@@ -97,8 +97,17 @@ pub(super) fn read(
 pub(super) fn check_readable(path: &Path) -> Result<(), LoadError> {
     let io = |e: std::io::Error| LoadError::Io(e.to_string());
     let file = std::fs::File::open(path).map_err(io)?;
-    let len = file.metadata().map_err(io)?.len();
-    if len > mdview_core::limits::MAX_FILE_BYTES as u64 {
+    let meta = file.metadata().map_err(io)?;
+    // Off Windows a folder opens like a file and fails at the read: refused here, in the
+    // read's words, so no tab opens for it.
+    if !meta.is_file() {
+        let kind = match meta.is_dir() {
+            true => std::io::ErrorKind::IsADirectory,
+            false => std::io::ErrorKind::InvalidInput,
+        };
+        return Err(io(kind.into()));
+    }
+    if meta.len() > mdview_core::limits::MAX_FILE_BYTES as u64 {
         return Err(LoadError::TooLarge);
     }
     Ok(())
@@ -118,6 +127,11 @@ impl Pending {
     /// The watcher saw a change while the file was read.
     pub(super) fn mark_stale(&mut self) {
         self.stale = true;
+    }
+
+    /// What the load is for.
+    pub(super) fn kind(&self) -> Kind {
+        self.kind.clone()
     }
 }
 
@@ -228,6 +242,12 @@ impl Tab {
     /// The tab's file is being read: its document (or its new text) is on the way.
     pub fn is_loading(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// The tab's first read, as a newly opened file, is under way: the file is counted as
+    /// opened when it arrives.
+    pub(super) fn is_opening(&self) -> bool {
+        (self.pending.as_ref()).is_some_and(|p| matches!(p.kind, Kind::Open { .. }))
     }
 }
 
@@ -390,15 +410,33 @@ impl Workspace {
 
     /// Takes `read` into tab `index` as `kind` says. True when the tab took a document.
     fn apply(&mut self, index: usize, kind: Kind, read: Read, stale: bool) -> bool {
+        // A change seen while a read that then failed was under way (a save caught half
+        // done fails as "still changing"): the watcher's wake for it is spent, so the file
+        // is read once more here, while it is still there. The new read is not stale, so it
+        // is not read a third time unless the watcher sees another change.
+        if stale
+            && matches!(kind, Kind::Load | Kind::Reload { .. })
+            && matches!(read, Read::Failed { .. })
+            && stamp(&self.tabs[index].path) != FileStamp::Missing
+        {
+            return self.start_load(index, kind);
+        }
         let took = match (kind, read) {
             (_, Read::Dropped) => return false,
             (
-                Kind::Open { .. } | Kind::Load,
+                kind @ (Kind::Open { .. } | Kind::Load),
                 Read::Done {
                     document, stamp, ..
                 },
             ) => {
                 self.first_document(index, *document, stamp);
+                // The open is an open now that the file was read: Recent and the library's
+                // log of opens take it.
+                if matches!(kind, Kind::Open { .. }) {
+                    let path = self.tabs[index].path.clone();
+                    self.count_open(&path);
+                    self.persist();
+                }
                 true
             }
             (
@@ -857,6 +895,175 @@ mod tests {
         arrive(&mut ws);
         assert!(ws.tabs()[1].is_missing());
         assert!(text(&ws).contains(strings::FILE_NOT_FOUND));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An open's first look refuses what is not a file, so no tab opens for a folder. On
+    /// Windows a folder does not open at all, so there this passes without the `is_file`
+    /// check too; the check is for Linux and macOS.
+    #[test]
+    fn a_folder_is_not_readable_as_a_file() {
+        let dir = temp_dir("folder");
+        assert!(check_readable(&dir).is_err());
+        let mut ws = workspace();
+        let gate = ws.hold_loads();
+        gate.release_all();
+        assert!(ws.open(&dir).is_err());
+        assert_eq!(ws.tab_count(), 0);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Release review 4: the watcher saw a change while a read was under way (its wake is
+    /// spent on marking that read stale), and the read then failed — a save caught half
+    /// done. The file is read once more while it is still there. Undone, the page kept the
+    /// old text (a reload) or the error (a first load) until something else changed.
+    #[test]
+    fn a_change_seen_during_a_read_that_failed_is_read_once_more() {
+        let dir = temp_dir("stale-failed");
+        let path = write(&dir, "doc.md", "# Before\n");
+        let mut ws = workspace();
+        ws.open(&path).unwrap();
+        let gate = ws.hold_loads();
+        gate.release_all();
+        std::fs::write(&path, "# After the save, longer\n").unwrap();
+        let failed = || Read::Failed {
+            error: LoadError::StillChanging,
+            now: stamp(&path),
+        };
+        // A reload: read again, and the page is the saved text.
+        ws.apply(0, Kind::Reload { manual: false }, failed(), true);
+        assert!(ws.tabs()[0].is_loading(), "the file is read once more");
+        arrive(&mut ws);
+        assert!(text(&ws).contains("After the save"), "{}", text(&ws));
+        // A first load: the page is the file, not the error.
+        ws.tabs[0].doc = None;
+        ws.apply(0, Kind::Load, failed(), true);
+        arrive(&mut ws);
+        assert!(text(&ws).contains("After the save"), "{}", text(&ws));
+        // No change was seen: the failure stands, as before.
+        let started = ws.loads.started;
+        ws.apply(0, Kind::Reload { manual: false }, failed(), false);
+        assert_eq!(ws.loads.started, started, "nothing is read again");
+        // The file is gone: nothing to read again, and the tab says so.
+        std::fs::remove_file(&path).unwrap();
+        let gone = Read::Failed {
+            error: LoadError::Io("gone".into()),
+            now: FileStamp::Missing,
+        };
+        ws.apply(0, Kind::Reload { manual: false }, gone, true);
+        assert_eq!(ws.loads.started, started);
+        assert!(ws.tabs()[0].is_missing());
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F5 on a tab whose first read is still under way starts the read again. Undone, F5
+    /// did nothing and the held read's older text was the one shown.
+    #[test]
+    fn f5_on_a_tab_still_loading_restarts_its_read() {
+        let dir = temp_dir("f5-loading");
+        let path = write(&dir, "doc.md", "# One\n");
+        let mut ws = workspace();
+        let gate = ws.hold_loads();
+        ws.open(&path).unwrap();
+        gate.wait_held(1);
+        std::fs::write(&path, "# Two, read by the restart\n").unwrap();
+        assert!(ws.reload());
+        assert_eq!(ws.loads.started, 2, "a second read was started");
+        assert!(ws.tabs()[0].is_opening(), "still the open's read");
+        gate.wait_held(2);
+        gate.release(2);
+        arrive(&mut ws);
+        assert!(text(&ws).contains("Two"), "{}", text(&ws));
+        // The first read ends after: never shown.
+        gate.release(1);
+        ended(&ws, 2);
+        assert!(!ws.take_loads());
+        assert!(text(&ws).contains("Two"), "{}", text(&ws));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The editor's live text for a tab whose file is still being read is taken, and the
+    /// read is let go: the text is newer than the file. Undone, `live_text` answered false
+    /// and the text was dropped.
+    #[test]
+    fn live_text_for_a_tab_still_loading_is_taken_and_ends_the_read() {
+        let dir = temp_dir("live-loading");
+        let path = write(&dir, "doc.md", "# From the file\n");
+        let mut ws = workspace();
+        let gate = ws.hold_loads();
+        ws.open(&path).unwrap();
+        gate.wait_held(1);
+        assert!(ws.live_text(&path, "# From the editor\n".into(), None));
+        assert!(!ws.tabs()[0].is_loading(), "the file's read is let go");
+        ws.apply_live();
+        assert!(text(&ws).contains("From the editor"), "{}", text(&ws));
+        assert!(ws.recents().iter().any(|p| p == &path), "it was opened");
+        // The read that was under way ends: its text never replaces the editor's.
+        gate.release_all();
+        ended(&ws, 1);
+        assert!(!ws.take_loads());
+        assert!(text(&ws).contains("From the editor"), "{}", text(&ws));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An open whose read fails on the worker was never an open: it is not in Recent and
+    /// the library's log is not told. One that arrives is both, once. Undone (counted when
+    /// the tab is made), the failed file was in Recent and told as opened.
+    #[test]
+    fn an_open_counts_when_its_file_was_read_and_a_failed_one_never_does() {
+        use crate::workspace::NoteEvent;
+        let dir = temp_dir("counted");
+        let bad = write(&dir, "bad.md", "# Bad\n");
+        let good = write(&dir, "good.md", "# Good\n");
+        let mut ws = workspace();
+        let (tx, rx) = std::sync::mpsc::channel();
+        ws.set_note_events(move |e| _ = tx.send(e));
+        let gate = ws.hold_loads();
+        let index = ws.open(&bad).unwrap();
+        assert!(rx.try_recv().is_err(), "not told before the file is read");
+        ws.tabs[index].pending = None;
+        let failed = Read::Failed {
+            error: LoadError::StillChanging,
+            now: stamp(&bad),
+        };
+        ws.apply(index, Kind::Open { back_to: None }, failed, false);
+        assert_eq!(ws.tab_count(), 0);
+        assert!(
+            !ws.recents().iter().any(|p| p == &bad),
+            "{:?}",
+            ws.recents()
+        );
+        assert!(rx.try_recv().is_err(), "a failed open is not told");
+        gate.release_all();
+        ws.open(&good).unwrap();
+        arrive(&mut ws);
+        assert!(ws.recents().iter().any(|p| p == &good));
+        assert_eq!(rx.try_recv(), Ok(NoteEvent::Opened(good.clone())));
+        assert!(rx.try_recv().is_err(), "told once");
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Release review 3: what there was to tell before a sink was named is told when it is
+    /// (a launch opens its files before the loop exists), and `open` of a file that already
+    /// has a tab is an open too. Undone, the sink heard neither.
+    #[test]
+    fn opens_before_the_sink_are_told_to_it_and_a_reopen_is_an_open() {
+        use crate::workspace::NoteEvent;
+        let dir = temp_dir("told");
+        let path = write(&dir, "doc.md", "# Doc\n");
+        let other = write(&dir, "other.md", "# Other\n");
+        let mut ws = workspace();
+        ws.open(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        ws.set_note_events(move |e| _ = tx.send(e));
+        assert_eq!(rx.try_recv(), Ok(NoteEvent::Opened(path.clone())));
+        assert!(rx.try_recv().is_err());
+        ws.open(&other).unwrap();
+        assert_eq!(rx.try_recv(), Ok(NoteEvent::Opened(other.clone())));
+        // The first file again: its tab is shown, and that is an open.
+        assert_eq!(ws.open(&path), Ok(0));
+        assert_eq!(rx.try_recv(), Ok(NoteEvent::Opened(path.clone())));
+        assert!(rx.try_recv().is_err());
         _ = std::fs::remove_dir_all(&dir);
     }
 }

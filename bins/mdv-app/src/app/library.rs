@@ -14,6 +14,9 @@ thread_local! {
     pub(super) static REFUSE_OPEN_LOG_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// How many opens wait for the library to be looked for; a launch names a few files.
+const OPENS_KEPT: usize = 64;
+
 fn spawn_open_log(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     #[cfg(test)]
     if REFUSE_OPEN_LOG_START.with(|refuse| refuse.replace(false)) {
@@ -58,6 +61,11 @@ impl App {
         }
         self.ui.notes.found(found);
         self.ws.set_library_offered(self.ui.notes.available);
+        // The opens that came before the answer (the files of the launch) are logged now.
+        self.library_looked = true;
+        for (path, when) in std::mem::take(&mut self.opens_waiting) {
+            self.log_open(&path, when);
+        }
         if self.args.notes_face {
             self.ui.notes.show(true);
         }
@@ -103,17 +111,44 @@ impl App {
     /// be written — its file is not the library apps' own (the toolkit's F17: it is left as
     /// it is, not replaced), or the folder refused — comes back as [`Wake::LibraryLog`] and
     /// the strip says so; the open itself stands.
+    ///
+    /// The open is logged whether or not the Notes face was ever shown: a library not read
+    /// in this window yet is read on the worker, for its listing alone. An open that comes
+    /// before the library has been looked for (a file of the launch) waits for the answer.
     pub(super) fn note_opened(&mut self, path: &Path) {
-        let Some(library) = self.ui.notes.library().cloned() else {
-            return;
+        self.log_open(path, SystemTime::now());
+    }
+
+    fn log_open(&mut self, path: &Path, now: SystemTime) {
+        // The note as the library read here lists it; `None` when it was not read yet.
+        let (dir, listed) = match self.ui.notes.library() {
+            Some(library) => match tree::listing(library, path) {
+                Some((_, entry)) => (library.dir.clone(), Some(entry.path.clone())),
+                None => return,
+            },
+            None => match self.ui.notes.dir.clone() {
+                Some(dir) => (dir, None),
+                None => {
+                    if !self.library_looked && self.opens_waiting.len() < OPENS_KEPT {
+                        self.opens_waiting.push((path.to_path_buf(), now));
+                    }
+                    return;
+                }
+            },
         };
-        let Some((_, entry)) = tree::listing(&library, path) else {
-            return;
-        };
-        let (dir, note) = (library.dir.clone(), entry.path.clone());
-        let now = SystemTime::now();
+        let path = path.to_path_buf();
         let proxy = self.proxy.clone();
         if let Err(why) = spawn_open_log(move || {
+            let note = match listed {
+                Some(note) => note,
+                None => {
+                    let library = mdshared_app::library::read(&dir);
+                    match tree::listing(&library, &path) {
+                        Some((_, entry)) => entry.path.clone(),
+                        None => return,
+                    }
+                }
+            };
             let logged = mdshared_app::library::times::record_open(&dir, &note, now);
             if let Some(proxy) = proxy {
                 proxy.send_event(match logged {

@@ -11,6 +11,54 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, not released)
+
+The sorted list is the last comment on #25. This branch began at `origin/main` (`e340a36`)
+and fixes mdview's items; the toolkit's (its unbounded `put_note` and `own::read`,
+`Order::write` over a newer file, floated pictures sharing a link) are on the toolkit's
+`fix/library-bounds` and are not pinned here. The version is still 1.3.0: the release commit
+bumps it.
+
+- **A library move never writes over a save** (High 1). `library_text` returns the file's
+  `FileStamp` with its text, and `write_library_text` checks it again just before
+  `files::replace`: a group file that mdedit or another program saved in between is left as
+  saved, and the strip says "changed on disk just then … Refresh and drag it once more".
+  Between two files the source's stamp is looked at once more before the destination is
+  written, and the removal's own read is stamped too (a save there leaves the note listed in
+  both, and the strip says so). The note a drop goes above (`drop.before`, a line number of
+  the last load) must still be that note in the text just read, or the drop is refused.
+- **Library files are read bounded** (High 2). `read_bounded`: `File::open`, the length
+  checked, `take(limit + 1)`; a file over `library::MAX_FILE_BYTES` is refused ("… is too
+  large for the library to read.") before it is read or decoded. mdview's own reader; the
+  toolkit's public one is not used.
+- **"Last opened" takes every open** (Medium 3). An open is logged when the Notes face was
+  never shown (the log worker reads the library for its listing); an open before the library
+  has been looked for waits in `App::opens_waiting` and is logged, with its own time, when
+  `library_found` runs; `Workspace` keeps the events of before `set_note_events` (64 at
+  most) and tells them when the sink is named, which is how a launch's files arrive; and
+  `open` of a file that already has a tab is an open.
+- **An open counts when its file was read** (Low). In a window `count_open` (Recent, the
+  log's event, the macOS recent list) runs when the worker's text arrives, so an open whose
+  read fails there is in neither. In-line opens count at once, as before.
+- **The background load** (Medium 4). A change seen while a read was under way that then
+  failed reads the file once more while it is there (`Load` and `Reload`); F5 on a tab
+  still loading starts its read again for the same purpose; `live_text` takes a tab that is
+  still loading and lets its read go.
+- **Smaller**: an export or print failure has the warning sign (`ws.warn`); `check_readable`
+  refuses what is not a file (Linux and macOS, where a folder opens); `Drop for Notes`
+  cancels the times read; the 1.4.0 notes give the pin range `7613c96` → `2344308d` and list
+  the sixteen shots they left out; CLAUDE.md no longer says there is no CI.
+- **Tests**: 18 new ones. Sixteen failed with their fix undone; the other two are a control
+  (`a_drop_above_the_note_shown_moves_the_note`) and `a_folder_is_not_readable_as_a_file`,
+  which passes on Windows either way. `a_ticked_task_box_tells_…` now expects the open
+  before the write.
+- **Left**: `--scroll` on a tab still loading (the remembered place still wins when the text
+  arrives; a follow already waits, as `Reveal::Line`); the blank frame on a hand-over, which
+  needs a real window; the detached helper threads at exit; tests for the legacy print
+  cleanup and a worker's panic.
+
+---
+
 ## The pin `2344308d`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, not released)
 
 This branch enables the toolkit's list-picture cap (#366) and adopts the library writer
