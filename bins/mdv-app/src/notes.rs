@@ -115,29 +115,28 @@ fn name_of(file: &Path) -> String {
 /// UTF-16) is refused, as adding a note refuses it: written back it would change every letter
 /// outside ASCII.
 ///
-/// The read is bounded: a file over the library's limit ([`library::MAX_FILE_BYTES`]) is
-/// refused from its length, before a byte of it is read or decoded, and one that grows under
-/// the read is cut off one byte past the limit and refused there. The stamp is the file's as
-/// the read found it: [`write_library_text`] takes it back and writes only while it holds.
+/// The read is the toolkit's bounded one ([`library::read_text_bounded`]): a file over the
+/// library's limit ([`library::MAX_FILE_BYTES`]) is refused and never read past it. The
+/// stamp is the file's as the read found it: [`write_library_text`] takes it back and writes
+/// only while it holds.
 fn library_text(file: &Path) -> Result<LibraryText, String> {
+    use mdshared_app::library::ReadTextError;
     let stamp = mdshared_app::files::stamp(file);
-    let bytes = read_bounded(file, library::MAX_FILE_BYTES)
-        .map_err(|e| format!("The library file {} could not be read: {e}", name_of(file)))?
-        .ok_or_else(|| format!("{} is too large for the library to read.", name_of(file)))?;
-    // A save that landed during the read: the bytes may be half of it.
+    let (text, bom) = library::read_text_bounded(file).map_err(|why| match why {
+        ReadTextError::TooLarge => {
+            format!("{} is too large for the library to read.", name_of(file))
+        }
+        ReadTextError::NotUtf8 => not_text(file),
+        other => format!(
+            "The library file {} could not be read: {other}",
+            name_of(file)
+        ),
+    })?;
+    // A save that landed during the read: the text may be half of it.
     if mdshared_app::files::stamp(file) != stamp {
         return Err(changed_under_you(file));
     }
-    let utf16 = mdshared_app::files::utf16_marked(&bytes);
-    let (text, invalid) = mdshared_app::files::decode(&bytes);
-    if utf16 || invalid {
-        return Err(not_text(file));
-    }
-    Ok(LibraryText {
-        text: text.into_owned(),
-        bom: bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
-        stamp,
-    })
+    Ok(LibraryText { text, bom, stamp })
 }
 
 /// A library file as [`library_text`] read it.
@@ -147,22 +146,6 @@ struct LibraryText {
     bom: bool,
     /// The file's stamp at the read: what a write of it is checked against.
     stamp: FileStamp,
-}
-
-/// The bytes of `file` when it holds at most `limit` of them, `None` when it holds more. No
-/// more than `limit + 1` bytes are ever read, whatever the file's length says or becomes.
-fn read_bounded(file: &Path, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
-    use std::io::Read;
-    let opened = std::fs::File::open(file)?;
-    let len = opened.metadata()?.len();
-    if len > limit as u64 {
-        return Ok(None);
-    }
-    let mut bytes = Vec::with_capacity(len as usize);
-    opened
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    Ok((bytes.len() <= limit).then_some(bytes))
 }
 
 fn check_library_text_size(file: &Path, text: &str, bom: bool) -> Result<(), String> {
@@ -386,7 +369,8 @@ pub struct Notes {
     /// The library in the sort chosen for it ([`order::arranged`]): the one the rows and the
     /// palette list.
     arranged: Option<Library>,
-    /// The sort and the groups' order of this library, from `library.ini` in its folder.
+    /// The sort and the groups' order of this library, from `library.ini` in its folder: as
+    /// last read or written here, which is what a write of it is merged against.
     order: Order,
     /// When each note's file changed, was made and was last opened, taken with the library
     /// ([`Times::read`]): what the time sorts go by, and the age at a row's end. The read
@@ -816,7 +800,11 @@ impl Notes {
         let Some(dir) = self.dir.clone() else {
             return Ok(());
         };
-        order.write(&dir).map_err(|e| sort_not_kept(&dir, &e))?;
+        // Only the groups' order is this window's change: a sort mdedit chose since the
+        // library was read here stays in the file (`Order::write_merged`).
+        order
+            .write_merged(&dir, &self.order)
+            .map_err(|e| sort_not_kept(&dir, &e))?;
         self.load();
         Ok(())
     }
@@ -972,8 +960,13 @@ impl Notes {
         }
         let mut order = self.order.clone();
         order.sort = sort;
+        // Only the sort is this window's change: a group order mdedit wrote since the
+        // library was read here stays in the file, and what was written is the order from
+        // now on (`Order::write_merged`, with the order last read or written).
         if let Some(dir) = self.dir.as_deref() {
-            order.write(dir).map_err(|e| sort_not_kept(dir, &e))?;
+            order = order
+                .write_merged(dir, &self.order)
+                .map_err(|e| sort_not_kept(dir, &e))?;
         }
         self.order = order;
         self.row_stamp += 1;
@@ -1568,12 +1561,17 @@ mod tests {
         let read = library_text(&file).expect("at the limit it is read");
         assert_eq!(read.text.len(), library::MAX_FILE_BYTES);
         assert_eq!(read.stamp, mdshared_app::files::stamp(&file));
-        // The reader itself, with a small limit: over it nothing comes back.
-        std::fs::write(&file, b"123456789").unwrap();
-        assert_eq!(read_bounded(&file, 8).unwrap(), None);
+        // What is not UTF-8 text and what is not there are said in the pane's words.
+        std::fs::write(&file, [0xFF, 0xFE, b'x', 0]).unwrap();
         assert_eq!(
-            read_bounded(&file, 9).unwrap().as_deref(),
-            Some(&b"123456789"[..])
+            library_text(&file).expect_err("UTF-16"),
+            "Big.md is not UTF-8 text. Save it as UTF-8 in mdedit first."
+        );
+        std::fs::remove_file(&file).unwrap();
+        let gone = library_text(&file).expect_err("gone");
+        assert!(
+            gone.starts_with("The library file Big.md could not be read: "),
+            "{gone}"
         );
     }
 
@@ -1635,6 +1633,36 @@ mod tests {
         let ini = std::fs::read_to_string(lib.join("library.ini")).unwrap();
         assert!(ini.contains("sort=changed"), "{ini}");
         assert_eq!(n.sort(), Sort::Changed);
+    }
+
+    /// A choice of sort writes only the sort: a group order another program wrote to
+    /// `library.ini` since the library was read here is kept, and is this window's from
+    /// then on. Undone (`Order::write`), the file lost its `group=` lines.
+    #[test]
+    fn a_choice_of_sort_keeps_a_group_order_written_since_the_read() {
+        let s = scratch("sort-merged");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        two_groups(&lib);
+        let mut n = Notes::new(Some(lib.clone()));
+        n.show(true);
+        std::fs::write(
+            lib.join("library.ini"),
+            "[library]\nsort=manual\ngroup=zzz.md\ngroup=aaa.md\n",
+        )
+        .unwrap();
+        n.choose_sort(Sort::Changed).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(lib.join("library.ini")).unwrap(),
+            "[library]\nsort=changed\ngroup=zzz.md\ngroup=aaa.md\n"
+        );
+        // Back to Manual: the groups stand in the order that was kept.
+        n.choose_sort(Sort::Manual).unwrap();
+        let groups: Vec<&str> = (n.rows.iter())
+            .filter(|r| r.kind == Kind::Group)
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(groups, ["Alpha group", "Zeta"]);
     }
 
     /// The rows follow the sort chosen: by the groups' and notes' names, or as written. A time

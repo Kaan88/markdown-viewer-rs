@@ -15,9 +15,25 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 The sorted list is the last comment on #25. This branch began at `origin/main` (`e340a36`)
 and fixes mdview's items; the toolkit's (its unbounded `put_note` and `own::read`,
-`Order::write` over a newer file, floated pictures sharing a link) are on the toolkit's
-`fix/library-bounds` and are not pinned here. The version is still 1.3.0: the release commit
-bumps it.
+`Order::write` over a newer file, floated pictures sharing a link) came with the pin, below.
+The version is still 1.3.0: the release commit bumps it.
+
+- **The pin moved** from `2344308d` to `9d016e82ca1371ff24ac3bd4a5b3b6d0fa561109` (the
+  toolkit's main, #382 over #380) in the eight keys of `bins/mdv-app/Cargo.toml` and the
+  three of `bins/mdv-bench/Cargo.toml`; `Cargo.lock` moves the ten toolkit source revisions
+  and no other line. No override of the toolkit was there to remove (`[patch.crates-io]`
+  is the winit and softbuffer forks, which stay). No deprecation and no new warning. What
+  the range holds: #380 per-part keep in filing (`parts`, `runs`; mdview calls neither); #382
+  `library::read_text_bounded` and `files::read_bounded`, `Order::write_merged`, `put_note`
+  refusing a library file over `MAX_FILE_BYTES` (or a note that would make it so) and never
+  writing over a file made at the last instant, `library.ini` / `opened.ini` read through
+  the limit, and `hit_test` giving each floated picture its own link. The one **action**
+  item, `write_merged` for an application that shares a library folder, is taken:
+  `choose_sort` and `move_group` write with `Order::write_merged(dir, &self.order)`,
+  `self.order` being the order last read or written, and `choose_sort` keeps what was
+  written. `library_text` reads through `library::read_text_bounded`; mdview's own
+  `read_bounded` is gone. After merging, the toolkit's `docs/CATALOGUE.md` sibling table
+  wants a pull request naming mdview at `9d016e82` (CLAUDE.md, step 5): not sent.
 
 - **A library move never writes over a save** (High 1). `library_text` returns the file's
   `FileStamp` with its text, and `write_library_text` checks it again just before
@@ -27,10 +43,9 @@ bumps it.
   written, and the removal's own read is stamped too (a save there leaves the note listed in
   both, and the strip says so). The note a drop goes above (`drop.before`, a line number of
   the last load) must still be that note in the text just read, or the drop is refused.
-- **Library files are read bounded** (High 2). `read_bounded`: `File::open`, the length
-  checked, `take(limit + 1)`; a file over `library::MAX_FILE_BYTES` is refused ("… is too
-  large for the library to read.") before it is read or decoded. mdview's own reader; the
-  toolkit's public one is not used.
+- **Library files are read bounded** (High 2). `library_text` reads through the toolkit's
+  `library::read_text_bounded`: a file over `library::MAX_FILE_BYTES` is refused ("… is too
+  large for the library to read.") and never read past the limit.
 - **"Last opened" takes every open** (Medium 3). An open is logged when the Notes face was
   never shown (the log worker reads the library for its listing); an open before the library
   has been looked for waits in `App::opens_waiting` and is logged, with its own time, when
@@ -48,14 +63,16 @@ bumps it.
   refuses what is not a file (Linux and macOS, where a folder opens); `Drop for Notes`
   cancels the times read; the 1.4.0 notes give the pin range `7613c96` → `2344308d` and list
   the sixteen shots they left out; CLAUDE.md no longer says there is no CI.
-- **Tests**: 18 new ones. Sixteen failed with their fix undone; the other two are a control
+- **Tests**: 20 new ones (two for the merged `library.ini` write, both failed with
+  `Order::write` put back). Eighteen failed with their fix undone; the other two are a control
   (`a_drop_above_the_note_shown_moves_the_note`) and `a_folder_is_not_readable_as_a_file`,
   which passes on Windows either way. `a_ticked_task_box_tells_…` now expects the open
   before the write.
 - **Checks** (Windows): `cargo fmt --all --check` and release Clippy with `-D warnings`
-  clean; `cargo test --release --workspace` 554 passed, 2 ignored, none failed. All 234 PNGs
-  of `tests/shots.sh` are byte-identical between `e340a36` and this branch, and both runs
-  passed `shots-check.sh`; no shot shows a print failure, so none changed.
+  clean; `cargo test --release --workspace` 556 passed, 2 ignored, none failed, all run
+  again at the pin `9d016e82`. All 234 PNGs of `tests/shots.sh` are byte-identical between
+  `e340a36` and this branch, before the pin moved and after it, and every run passed
+  `shots-check.sh`; no shot shows a print failure or two floated pictures, so none changed.
 - **Not verified**: anything in a real window (the interface is the owner's to look at),
   Linux and macOS, and the `is_file` refusal on a system where a folder opens.
 - **Left**: `--scroll` on a tab still loading (the remembered place still wins when the text

@@ -1740,3 +1740,22 @@ fn a_launch_files_open_is_logged_once_the_library_is_found() {
     none.woken(Wake::Note(crate::workspace::NoteEvent::Opened(alpha)));
     assert!(none.opens_waiting.is_empty());
 }
+
+/// A dragged group writes only the groups' order: a sort another program chose since the
+/// library was read here stays in `library.ini`, and the pane reads it back. Undone
+/// (`Order::write`), the file said `sort=manual` again.
+#[test]
+fn a_dragged_group_keeps_a_sort_written_since_the_read() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("drag-group-merged");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag_during(&mut a, "Zeta", 134.0, || {
+        std::fs::write(lib.join("library.ini"), "[library]\nsort=name\n").unwrap();
+    });
+    assert_eq!(
+        std::fs::read_to_string(lib.join("library.ini")).unwrap(),
+        "[library]\nsort=name\ngroup=zzz.md\ngroup=aaa.md\n"
+    );
+    assert_eq!(a.ui.notes.sort(), Sort::Name);
+}
