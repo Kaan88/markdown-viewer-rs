@@ -344,12 +344,13 @@ impl App {
                 }
             }
             Drag::Select => {
+                if !self.ws.is_pressing() {
+                    self.ui.drag = None;
+                    self.ui.autoscroll_due = None;
+                    return;
+                }
                 let (vr, px, py) = self.page_point(x, y);
-                let h = vr.h * self.scale;
-                self.ws.pointer_drag(
-                    px.clamp(0.0, vr.w * self.scale - 1.0),
-                    py.clamp(0.0, (h - 1.0).max(0.0)),
-                );
+                self.ws.pointer_drag(px, py);
                 let outside = y < vr.y || y >= vr.bottom();
                 if outside && self.ui.autoscroll_due.is_none() {
                     self.ui.autoscroll_due = Some(Instant::now() + AUTOSCROLL_TICK);
@@ -487,6 +488,7 @@ impl App {
     }
 
     pub(super) fn left_press(&mut self) {
+        self.notes_press_stamp = None;
         // Another press can be the second half of a double click or the start of a new action.
         self.picture_click = None;
         if self.presenting() {
@@ -635,15 +637,19 @@ impl App {
                 self.caret_reset();
             }
             Hit::DlgCard => {}
-            Hit::NotesRow(i) if self.ui.notes.can_drag(i) => {
-                // The Manual sort: the row is held where it was taken; the drag starts when
-                // the pointer passes the threshold, and a plain click still folds or opens.
-                if let Some(held) = self.ui.notes.held(i)
+            Hit::NotesRow(i) => {
+                if self.notes_drawn_stamp != self.ui.notes.stamp {
+                    return;
+                }
+                self.notes_press_stamp = Some(self.notes_drawn_stamp);
+                // The Manual sort allows a held row to become a drag.
+                if self.ui.notes.can_drag(i)
+                    && let Some(held) = self.ui.notes.held(i)
                     && let Some(r) = self.hit_rect(hit)
                 {
                     self.ui.notes_drag.press(x, y, held, r);
-                    self.ui.pressed = Some(hit);
                 }
+                self.ui.pressed = Some(hit);
             }
             h if h.is_button() => self.ui.pressed = Some(h),
             _ => {}
@@ -655,6 +661,16 @@ impl App {
         if self.pal.dark != (self.ws.theme().name == mdview_render::DARK.name) {
             self.end_held();
             self.ui.last_press = None;
+            self.redraw();
+            return;
+        }
+        if self
+            .notes_press_stamp
+            .take()
+            .is_some_and(|stamp| stamp != self.ui.notes.stamp)
+        {
+            self.ui.pressed = None;
+            self.ui.notes_drag.cancel();
             self.redraw();
             return;
         }
@@ -742,6 +758,7 @@ impl App {
     /// page or a slide follows no link; a pressed button is not clicked.
     pub(super) fn end_held(&mut self) {
         self.picture_click = None;
+        self.notes_press_stamp = None;
         self.ui.autoscroll_due = None;
         self.ui.pressed = None;
         self.ws.pointer_cancel();
@@ -782,6 +799,7 @@ impl App {
     /// theme is on, when they are the toolkit's opaque ones (asked once per opening; on Linux
     /// the answer is false without asking, `platform::system_high_contrast`).
     pub(super) fn show_popup(&mut self, mut popup: Popup) {
+        self.picture_click = None;
         popup.set_high_contrast(self.high_contrast());
         self.ui.popup = Some(popup);
     }
@@ -849,6 +867,7 @@ impl App {
 
     /// The mouse's Back and Forward buttons, and Alt+Left and Alt+Right.
     pub(super) fn travel(&mut self, back: bool) {
+        self.picture_click = None;
         if self.presenting()
             || self.ui.zoom.is_some()
             || self.ui.dialog.is_some()
@@ -876,12 +895,14 @@ impl App {
             return;
         }
         if let Some(Hit::Tab(i) | Hit::TabClose(i)) = self.hit_at(x, y) {
+            self.picture_click = None;
             self.ws.close(i);
             self.redraw();
         }
     }
 
     pub(super) fn wheel(&mut self, delta: MouseScrollDelta) {
+        self.picture_click = None;
         let (x, y) = self.ui.mouse;
         self.ui.card = None;
         // Notches (positive = towards the user = scroll up) and device px.

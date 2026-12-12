@@ -510,6 +510,7 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
+        self.picture_click = None;
         self.ui.popup = None;
         self.ui.tips.hide();
         self.ui.find_focused = false;
@@ -637,6 +638,7 @@ impl App {
     }
 
     pub(super) fn command(&mut self, id: C) {
+        self.picture_click = None;
         match id {
             #[cfg(windows)]
             C::OpenFiles => {
@@ -1686,6 +1688,10 @@ impl App {
     }
 
     pub(super) fn autoscroll(&mut self) {
+        if !self.ws.is_pressing() {
+            self.ui.drag = None;
+            return;
+        }
         let (x, y) = self.ui.mouse;
         let vr = page::viewport_bars(&self.ws, self.areas.page, self.bars);
         let beyond = if y < vr.y {

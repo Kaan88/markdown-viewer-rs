@@ -3370,12 +3370,18 @@ impl Workspace {
         let Some(press) = self.press else {
             return false;
         };
+        let Some(viewport) = self.viewport else {
+            return false;
+        };
         if press.image.is_some()
             && let Some(held) = &mut self.press
         {
-            let slop = self.viewport.map_or(1.0, |v| v.scale) * crate::app::CLICK_SLOP;
+            let slop = viewport.scale * crate::app::CLICK_SLOP;
             held.moved |= (x - press.point.0).abs() > slop || (y - press.point.1).abs() > slop;
         }
+        // Clip the text hit to the page only after measuring the physical drag.
+        let x = x.clamp(0.0, viewport.width.saturating_sub(1) as f32);
+        let y = y.clamp(0.0, viewport.height.saturating_sub(1) as f32);
         let Some(hit) = self.hit(x, y) else {
             return false;
         };
@@ -3643,6 +3649,7 @@ impl Workspace {
             return false;
         };
         tab.selection = Some((0, len));
+        self.pointer_cancel();
         self.dirty = true;
         true
     }

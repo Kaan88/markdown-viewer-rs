@@ -4653,10 +4653,117 @@ fn a_picture_double_click_selects_without_opening_zoom() {
         a.ui.zoom.is_none(),
         "zoom opened before the second press could arrive"
     );
+    let (_, px, py) = a.page_point(x, y);
+    let offset = a.ws.hit(px, py).unwrap().offset;
+    let selected = mdview_core::select::word_range(a.ws.active_document().unwrap(), offset);
+    assert_ne!(
+        selected.0, selected.1,
+        "the picture hit must have a selectable range"
+    );
     a.left_press();
     a.left_release();
     a.timers(Instant::now() + platform::double_click_time());
     assert!(a.ui.zoom.is_none(), "the double click opened zoom");
+    assert_eq!(a.ws.selection(), Some(selected));
+}
+
+#[test]
+fn selecting_all_during_a_picture_press_survives_release() {
+    let mut a = app(&["list-pictures.md"]);
+    let ((x, y), _) = picture_points_with_the_same_text_offset(&mut a);
+    a.pointer_moved(x, y);
+    a.left_press();
+    a.mods = CTRL;
+    a.key_named(KeyName::Char('a'), None);
+    a.mods = Mods::default();
+    let len = a.ws.active_document().unwrap().text.len() as u32;
+    a.left_release();
+    a.timers(Instant::now() + platform::double_click_time());
+    assert_eq!(a.ws.selection(), Some((0, len)));
+    assert!(a.ui.zoom.is_none());
+}
+
+#[test]
+fn a_picture_drag_measures_travel_past_the_viewport_edge() {
+    let mut a = app(&["list-pictures.md"]);
+    a.size = (1280, 360);
+    a.compose();
+    let (page, _, _) = a.page_point(0.0, 0.0);
+    let y = page.bottom() - 2.0;
+    let x = (page.x as u32 + 8..page.right() as u32 - 8)
+        .step_by(4)
+        .map(|x| x as f32)
+        .find(|&x| {
+            let (_, px, py) = a.page_point(x, y);
+            a.ws.hit(px, py).and_then(|hit| hit.image).is_some()
+        })
+        .expect("a picture is clipped by the bottom of the viewport");
+    a.pointer_moved(x, y);
+    a.left_press();
+    assert!(a.ws.is_pressing());
+    a.pointer_moved(x, page.bottom() + 40.0);
+    a.left_release();
+    a.timers(Instant::now() + platform::double_click_time());
+    assert!(a.ui.zoom.is_none(), "clamping the pointer hid the drag");
+}
+
+fn queue_picture_click(a: &mut App) -> Instant {
+    let ((x, y), _) = picture_points_with_the_same_text_offset(a);
+    a.pointer_moved(x, y);
+    a.left_press();
+    a.left_release();
+    let (_, due, _) = a
+        .picture_click
+        .as_ref()
+        .expect("a single click waits for its deadline");
+    *due
+}
+
+#[test]
+fn scrolling_cancels_a_pending_picture_click() {
+    let mut a = app(&["list-pictures.md"]);
+    a.size = (1280, 500);
+    a.compose();
+    let due = queue_picture_click(&mut a);
+    a.wheel(MouseScrollDelta::LineDelta(0.0, -2.0));
+    assert!(a.ws.scroll() > 0.0);
+    a.timers(due);
+    assert!(a.ui.zoom.is_none(), "the picture opened after scrolling");
+}
+
+#[test]
+fn navigating_away_and_back_cancels_a_pending_picture_click() {
+    let mut a = app(&["list-pictures.md", "linked.md"]);
+    let picture_tab =
+        a.ws.tabs()
+            .iter()
+            .position(|tab| tab.path().ends_with("list-pictures.md"))
+            .unwrap();
+    a.ws.activate(picture_tab);
+    a.compose();
+    let due = queue_picture_click(&mut a);
+    a.command(CommandId::NextTab);
+    assert_ne!(a.ws.active(), Some(picture_tab));
+    a.command(CommandId::PreviousTab);
+    assert_eq!(a.ws.active(), Some(picture_tab));
+    a.timers(due);
+    assert!(
+        a.ui.zoom.is_none(),
+        "the picture opened after returning to the tab"
+    );
+}
+
+#[test]
+fn opening_a_dialog_cancels_a_pending_picture_click_even_if_it_closes_first() {
+    let mut a = app(&["list-pictures.md"]);
+    let due = queue_picture_click(&mut a);
+    a.open_dialog(DialogKind::About);
+    a.close_dialog();
+    a.timers(due);
+    assert!(
+        a.ui.zoom.is_none(),
+        "the picture opened after the dialog closed"
+    );
 }
 
 #[test]

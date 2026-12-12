@@ -231,6 +231,9 @@ struct App {
     ui: Ui,
     /// A released picture click waiting to see whether it is part of a double click.
     picture_click: Option<(mdview_render::ImageHit, Instant, crate::zoom::Origin)>,
+    /// Notes row indices belong to the drawn pane and may change on an async rebuild.
+    notes_drawn_stamp: u64,
+    notes_press_stamp: Option<u64>,
     window: Option<Rc<Window>>,
     /// Where the window was before the editor's "Preview side by side" placed it, while it is
     /// still there.
@@ -460,6 +463,8 @@ impl App {
             ws,
             ui,
             picture_click: None,
+            notes_drawn_stamp: 0,
+            notes_press_stamp: None,
             window: None,
             tiling: Default::default(),
             placed_for: None,
@@ -1478,6 +1483,7 @@ impl App {
                     Region::Files => {
                         self.anim.group(crate::motion::FILES);
                         panes::draw_files(&mut c, &mut self.anim, &self.ws, &mut self.ui, rect);
+                        self.notes_drawn_stamp = self.ui.notes.stamp;
                         self.anim.ungroup();
                         files_drawn = true;
                     }

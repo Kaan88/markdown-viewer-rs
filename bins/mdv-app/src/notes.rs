@@ -149,23 +149,44 @@ fn note_at(text: &str, dir: &Path, line: usize, path: &Path) -> bool {
         .any(|e| e.line == line && mdshared_app::paths::same_path(&e.path, path))
 }
 
-/// Removes the original after the destination was written. Read the source again so an
-/// edit made during the move cannot remove a different note.
-fn remove_moved_note(file: &Path, dir: &Path, line: usize, path: &Path) -> Result<(), String> {
-    let (text, bom) = library_text(file)?;
-    let was = library::parse(&text, dir);
+/// The original bytes of a line in decoded UTF-8, including any line ending.
+fn source_line(text: &str, line: usize) -> Option<&str> {
+    text.split_inclusive('\n').nth(line.checked_sub(1)?)
+}
+
+/// Checks that removal would take exactly one listed entry. At the parser's entry limit,
+/// removing a line can expose a previously hidden entry and leave the count unchanged.
+fn source_without_note(text: &str, dir: &Path, line: usize, path: &Path) -> Result<String, String> {
+    let was = library::parse(text, dir);
     if !was
         .entries
         .iter()
-        .any(|e| e.line == line && tree::same_note(&e.path, path))
+        .any(|e| e.line == line && mdshared_app::paths::same_path(&e.path, path))
     {
         return Err("The original line changed on disk.".into());
     }
-    let removed = library::remove_note(&text, line)
+    let removed = library::remove_note(text, line)
         .ok_or_else(|| "The original line could not be removed.".to_string())?;
     if library::parse(&removed, dir).entries.len() + 1 != was.entries.len() {
         return Err("Removing the original line would change other entries.".into());
     }
+    Ok(removed)
+}
+
+/// Rechecks the exact line and the note's path after the destination write. Apply the
+/// removal to this fresh source text so unrelated edits survive the move.
+fn remove_moved_note(
+    file: &Path,
+    dir: &Path,
+    line: usize,
+    path: &Path,
+    original: &str,
+) -> Result<(), String> {
+    let (text, bom) = library_text(file)?;
+    if source_line(&text, line) != Some(original) {
+        return Err("The original line changed on disk.".into());
+    }
+    let removed = source_without_note(&text, dir, line, path)?;
     write_library_text(file, &removed, bom)
 }
 
@@ -311,6 +332,10 @@ pub struct Notes {
     /// an older, and only this job's result is ever taken). The work answers `None` when it
     /// was cut short.
     times_job: Option<Job<Option<(PathBuf, Times)>>>,
+    /// A log write landed during the current scan. One more scan will cover the burst.
+    times_refresh_queued: bool,
+    #[cfg(test)]
+    pub(crate) times_reads_started: usize,
     /// The window's wake, set once its loop runs: without one (a `--shot` render, a test)
     /// the times are read in line, where the read always was.
     times_wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -342,6 +367,9 @@ impl Notes {
             order: Order::default(),
             times: Times::default(),
             times_job: None,
+            times_refresh_queued: false,
+            #[cfg(test)]
+            times_reads_started: 0,
             times_wake: None,
             rows: Vec::new(),
             folded: HashSet::new(),
@@ -364,6 +392,7 @@ impl Notes {
         self.arranged = None;
         self.order = Order::default();
         self.times = Times::default();
+        self.times_refresh_queued = false;
         if let Some(job) = self.times_job.take() {
             job.cancel();
         }
@@ -419,6 +448,7 @@ impl Notes {
     /// running is let go first, and only this newest read's result is ever taken. Without a
     /// wake, or when no thread can be made, the read is done here.
     fn start_times(&mut self) {
+        self.times_refresh_queued = false;
         if let Some(job) = self.times_job.take() {
             job.cancel();
         }
@@ -447,7 +477,13 @@ impl Notes {
             },
         );
         match started {
-            Ok(job) => self.times_job = Some(job),
+            Ok(job) => {
+                self.times_job = Some(job);
+                #[cfg(test)]
+                {
+                    self.times_reads_started += 1;
+                }
+            }
             // No thread to be had: the read is worth the wait it takes here.
             Err(_) => {
                 if let Some(library) = self.library.as_ref() {
@@ -480,6 +516,11 @@ impl Notes {
             }
         }
         self.times_job = None;
+        if self.times_refresh_queued {
+            // The snapshot may predate a logged open. Read the latest state now that
+            // the previous worker has finished its scan.
+            return self.refresh_logged_times();
+        }
         let Some(Some((dir, times))) = read else {
             return false;
         };
@@ -586,20 +627,31 @@ impl Notes {
         self.stamp += 1;
     }
 
-    /// The writer saved an open. Replace a read that might predate the write and take the
-    /// times from the log, which already orders writes and keeps the newest entry per note.
+    /// Read the times after the writer saves an open. A read already in flight gets
+    /// one follow-up, even when several writes complete before it returns.
     pub fn logged_open(&mut self, dir: &Path) {
         if self
             .dir
             .as_deref()
             .is_some_and(|current| mdshared_app::paths::same_path(current, dir))
         {
-            self.start_times();
-            if self.times_job.is_none() {
-                self.rearrange();
-                self.rebuild();
+            if self.times_job.is_some() {
+                self.times_refresh_queued = true;
+            } else {
+                self.refresh_logged_times();
             }
         }
+    }
+
+    /// Starts the refresh, applying it here only when it could be read inline.
+    fn refresh_logged_times(&mut self) -> bool {
+        self.start_times();
+        if self.times_job.is_some() {
+            return false;
+        }
+        self.rearrange();
+        self.rebuild();
+        true
     }
 
     /// Whether a press on row `i` can become a drag: a note or a group header, in the Manual
@@ -732,9 +784,15 @@ impl Notes {
             // it was written (the toolkit's F5): brackets, `%20`, a relative path out of
             // the folder, a backslash — none is rebuilt from the title and the path.
             let (from_text, _) = library_text(file)?;
-            if !note_at(&from_text, &dir, *line, path) {
+            let Some(original) = source_line(&from_text, *line) else {
                 return Err(changed_under_you(file));
-            }
+            };
+            source_without_note(&from_text, &dir, *line, path).map_err(|why| {
+                format!(
+                    "Could not remove the source line from {}, so nothing was moved. {why}",
+                    name_of(file)
+                )
+            })?;
             let Some(written) = library::written_note(&from_text, *line) else {
                 return Err(changed_under_you(file));
             };
@@ -764,7 +822,7 @@ impl Notes {
             write_library_text(&to_file, &added, to_bom)?;
             #[cfg(test)]
             test_gates::after_destination::run();
-            let removed = remove_moved_note(file, &dir, *line, path);
+            let removed = remove_moved_note(file, &dir, *line, path, original);
             self.load();
             removed.map_err(|why| {
                 format!(

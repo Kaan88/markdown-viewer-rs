@@ -41,6 +41,32 @@ fn app_with(lib: &Path, files: &[&str]) -> App {
     a
 }
 
+fn app_with_async_times(
+    lib: &Path,
+) -> (
+    App,
+    std::sync::mpsc::Receiver<Wake>,
+    std::sync::mpsc::Receiver<Wake>,
+) {
+    let mut a = app_with(lib, &[]);
+    let (app_tx, app_rx) = std::sync::mpsc::channel();
+    let (times_tx, times_rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(app_tx.clone()));
+    a.ws.set_note_events(move |event| {
+        let _ = app_tx.send(Wake::Note(event));
+    });
+    let times_proxy = LoopProxy::Test(times_tx);
+    a.ui.notes.set_times_wake(move || {
+        times_proxy.send_event(Wake::LibraryTimes);
+    });
+    (a, app_rx, times_rx)
+}
+
+fn receive_wake(rx: &std::sync::mpsc::Receiver<Wake>) -> Wake {
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("the worker did not wake the window")
+}
+
 fn click(a: &mut App, hit: Hit) {
     let r = a
         .hit_rect(hit)
@@ -558,25 +584,25 @@ fn a_refused_open_log_does_not_change_the_last_opened_sort() {
 fn a_logged_open_reorders_the_current_last_opened_rows() {
     use mdshared_app::library::order::Sort;
     let (_, lib) = drag_library("open-resort");
-    let mut a = app_with(&lib, &[]);
+    let (mut a, logs, times) = app_with_async_times(&lib);
     click(&mut a, Hit::PaneFace(1));
+    a.woken(receive_wake(&times));
     a.notes_choose_sort(Sort::Opened);
+    a.compose();
     assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
-    let (tx, rx) = std::sync::mpsc::channel();
-    a.proxy = Some(LoopProxy::Test(tx.clone()));
-    a.ws.set_note_events(move |event| {
-        let _ = tx.send(Wake::Note(event));
-    });
+
     let alpha = row_of(&a, "Alpha note");
     click(&mut a, Hit::NotesRow(alpha));
-    a.woken(rx.recv_timeout(Duration::from_secs(5)).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while row_of(&a, "Beta note") < row_of(&a, "Alpha note") {
-        let Ok(wake) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
-            break;
-        };
-        a.woken(wake);
-    }
+    let opened = receive_wake(&logs);
+    assert!(matches!(opened, Wake::Note(_)));
+    a.woken(opened);
+    let logged = receive_wake(&logs);
+    assert!(matches!(logged, Wake::LibraryLogged(_)));
+    a.woken(logged);
+    assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
+    let updated = receive_wake(&times);
+    assert!(matches!(updated, Wake::LibraryTimes));
+    a.woken(updated);
     assert!(
         std::fs::read_to_string(lib.join("opened.ini"))
             .unwrap()
@@ -585,6 +611,110 @@ fn a_logged_open_reorders_the_current_last_opened_rows() {
     assert!(
         row_of(&a, "Alpha note") < row_of(&a, "Beta note"),
         "the logged open did not move the row"
+    );
+}
+
+#[test]
+fn a_pressed_notes_row_is_cancelled_when_a_logged_open_reorders_it() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("pressed-note-reordered");
+    let (mut a, logs, times) = app_with_async_times(&lib);
+    click(&mut a, Hit::PaneFace(1));
+    a.woken(receive_wake(&times));
+    a.notes_choose_sort(Sort::Opened);
+    a.compose();
+
+    let beta = row_of(&a, "Beta note");
+    let row = a.hit_rect(Hit::NotesRow(beta)).unwrap();
+    a.pointer_moved(row.cx(), row.cy());
+    a.left_press();
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(
+        lib.join("a/Alpha.md"),
+    )));
+    let logged = receive_wake(&logs);
+    assert!(matches!(logged, Wake::LibraryLogged(_)));
+    a.woken(logged);
+    a.woken(receive_wake(&times));
+    a.compose();
+    assert_eq!(row_of(&a, "Alpha note"), beta);
+    assert_eq!(a.hit_at(row.cx(), row.cy()), Some(Hit::NotesRow(beta)));
+
+    a.left_release();
+    assert_eq!(
+        a.ws.tab_count(),
+        0,
+        "the release opened the replacement row"
+    );
+}
+
+#[test]
+fn a_rebuilt_note_cannot_be_pressed_through_the_old_frame() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("note-before-repaint");
+    let (mut a, logs, times) = app_with_async_times(&lib);
+    click(&mut a, Hit::PaneFace(1));
+    a.woken(receive_wake(&times));
+    a.notes_choose_sort(Sort::Opened);
+    a.compose();
+    let beta = row_of(&a, "Beta note");
+    let row = a.hit_rect(Hit::NotesRow(beta)).unwrap();
+
+    a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(
+        lib.join("a/Alpha.md"),
+    )));
+    a.woken(receive_wake(&logs));
+    a.woken(receive_wake(&times));
+    assert_eq!(row_of(&a, "Alpha note"), beta);
+    // The hit rectangles still describe the frame that shows Beta at this position.
+    a.pointer_moved(row.cx(), row.cy());
+    a.left_press();
+    a.left_release();
+    assert_eq!(
+        a.ws.tab_count(),
+        0,
+        "the stale frame opened the replacement row"
+    );
+}
+
+#[test]
+fn rapid_logged_opens_share_one_followup_times_scan() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("open-log-burst");
+    let (mut a, logs, times) = app_with_async_times(&lib);
+    click(&mut a, Hit::PaneFace(1));
+    a.notes_choose_sort(Sort::Opened);
+    let original = receive_wake(&times);
+    assert_eq!(a.ui.notes.times_reads_started, 1);
+
+    for note in ["a/Alpha.md", "m/Mu.md"] {
+        a.ws.open(&lib.join(note)).unwrap();
+        let opened = receive_wake(&logs);
+        assert!(matches!(opened, Wake::Note(_)));
+        a.woken(opened);
+        let logged = receive_wake(&logs);
+        assert!(matches!(logged, Wake::LibraryLogged(_)));
+        a.woken(logged);
+    }
+    assert_eq!(
+        a.ui.notes.times_reads_started, 1,
+        "an open started a scan before the pending read was consumed"
+    );
+
+    a.woken(original);
+    assert_eq!(
+        a.ui.notes.times_reads_started, 2,
+        "one follow-up scan covers both writes"
+    );
+    assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
+    let updated = receive_wake(&times);
+    assert!(matches!(updated, Wake::LibraryTimes));
+    a.woken(updated);
+    assert!(row_of(&a, "Alpha note") < row_of(&a, "Beta note"));
+    assert_eq!(a.ui.notes.times_reads_started, 2);
+    let log = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    assert!(
+        log.contains("a/Alpha.md") && log.contains("m/Mu.md"),
+        "{log}"
     );
 }
 
@@ -818,6 +948,52 @@ fn a_refused_sort_keeps_manual_rows_and_dragging() {
         std::fs::read_to_string(&ini).unwrap(),
         "someone else's file\n"
     );
+}
+
+#[test]
+fn a_source_label_edited_after_the_destination_write_is_preserved() {
+    let (_, lib) = drag_library("drag-title-changed");
+    let source = lib.join("aaa.md");
+    let destination = lib.join("zzz.md");
+    let edited = "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Revised title](<a/Alpha.md>)\n";
+    let edit = source.clone();
+    crate::notes::test_gates::after_destination::set(move || {
+        std::fs::write(edit, edited).unwrap();
+    });
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag(&mut a, "Alpha note", 50.0);
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), edited);
+    assert!(
+        std::fs::read_to_string(&destination)
+            .unwrap()
+            .contains("[Alpha note](<a/Alpha.md>)")
+    );
+    let message = status(&a);
+    assert!(message.contains("Added to zzz.md"), "{message}");
+    assert!(
+        message.contains("The original line changed on disk"),
+        "{message}"
+    );
+    assert!(row_of(&a, "Revised title") < row_of(&a, "Kappa"));
+}
+
+#[test]
+fn a_source_removal_that_hides_the_entry_limit_does_not_write_the_destination() {
+    let (_, lib) = drag_library("drag-source-entry-limit");
+    let source = lib.join("aaa.md");
+    let destination = lib.join("zzz.md");
+    let mut expanded = std::fs::read_to_string(&source).unwrap();
+    expanded.push_str(&"- [Extra](<a/Beta.md>)\n".repeat(mdshared_app::library::MAX_ENTRIES - 1));
+    let before = std::fs::read_to_string(&destination).unwrap();
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag_during(&mut a, "Alpha note", 50.0, || {
+        std::fs::write(&source, &expanded).unwrap();
+    });
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), expanded);
+    assert!(status(&a).contains("nothing was moved"), "{}", status(&a));
 }
 
 #[test]
