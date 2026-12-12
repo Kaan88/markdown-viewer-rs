@@ -3336,29 +3336,41 @@ impl Workspace {
     /// word), 3 or more for a triple click (selects the paragraph or other innermost block).
     pub fn pointer_press(&mut self, x: f32, y: f32, clicks: u32) -> bool {
         self.press = None;
-        let Some(hit) = self.hit(x, y) else {
+        if !self.ensure_layout() {
+            return false;
+        }
+        let Some(index) = self.active else {
             return false;
         };
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+        let tab = &self.tabs[index];
+        let (Some(doc), Some(view)) = (tab.doc.as_ref(), tab.view.as_ref()) else {
             return false;
         };
-        let Some(doc) = tab.doc.as_ref() else {
+        let page_y = y + tab.scroll;
+        let multi = clicks > 1;
+        let pressed = if multi {
+            self.renderer
+                .selection_anchor_at(doc, &view.options, x, page_y, clicks)
+                .map(|anchor| (anchor, None))
+        } else {
+            self.renderer
+                .hit_test(doc, &view.options, x, page_y)
+                .map(|hit| ((hit.offset, hit.offset), Some(hit)))
+        };
+        // The hit can have measured a block and corrected the anchored page position.
+        self.adopt();
+        let Some((anchor, hit)) = pressed else {
             return false;
         };
-        let (anchor, multi) = match clicks {
-            0 | 1 => ((hit.offset, hit.offset), false),
-            2 => (mdview_core::select::word_range(doc, hit.offset), true),
-            _ => (mdview_core::select::block_range(doc, hit.offset), true),
-        };
-        tab.selection = Some(anchor);
+        self.tabs[index].selection = Some(anchor);
         self.press = Some(Press {
             anchor,
-            link: hit.link.filter(|_| !multi),
-            footnote: hit.footnote.filter(|_| !multi),
-            details: hit.details.filter(|_| !multi),
-            task: hit.task.filter(|_| !multi),
-            source: hit.source.filter(|_| !multi),
-            image: hit.image.filter(|_| !multi),
+            link: hit.and_then(|h| h.link),
+            footnote: hit.and_then(|h| h.footnote),
+            details: hit.and_then(|h| h.details),
+            task: hit.and_then(|h| h.task),
+            source: hit.and_then(|h| h.source),
+            image: hit.and_then(|h| h.image),
             point: (x, y),
             moved: multi,
         });
@@ -3426,7 +3438,9 @@ impl Workspace {
                 .is_some_and(|v| x >= 0.0 && y >= 0.0 && x < v.width as f32 && y < v.height as f32);
             if self.active_tab().and_then(|tab| tab.selection) != Some(press.anchor)
                 || !in_view
-                || self.hit(x, y).and_then(|hit| hit.image) != Some(image)
+                || self
+                    .hit(x, y)
+                    .is_none_or(|hit| hit.image != Some(image) || hit.link != press.link)
             {
                 return Click::Selected;
             }
@@ -6562,12 +6576,116 @@ A line of text here.
         _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A picture inside a list item draws capped — no wider than the smaller of the item's
-    /// text and 400 px, its shape kept — and a click on it names the picture and gives the
-    /// file's pixels whole (the toolkit's list pictures, #366). The cap is mdview's opt-in:
-    /// with `set_list_picture_cap(true)` undone the box is the item's whole text width and
-    /// the click still names the picture (`capped: false`); with the click wiring undone the
-    /// release is not a `Click::Picture`.
+    /// Finds the center from the painted pixels so a missing hit cannot hide the picture.
+    fn picture_center(ws: &mut Workspace, name: &str, markdown: &str) -> (f32, f32) {
+        let dir = temp_dir(name);
+        let mut picture = mdview_render::Bitmap::new(800, 200);
+        picture.clear([220, 30, 30]);
+        picture.write_png(&dir.join("picture.png")).unwrap();
+        ws.open(&write(&dir, "test.md", markdown)).unwrap();
+        let page = ws.paint(1000, 650, 1.25).unwrap();
+        let bitmap = &page.frame.bitmap;
+        let (mut left, mut right, mut top, mut bottom) = (bitmap.width, 0, bitmap.height, 0);
+        for (row, pixels) in bitmap
+            .pixels
+            .chunks_exact(bitmap.width as usize * 4)
+            .enumerate()
+        {
+            for (column, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                if *pixel == [30, 30, 220, 255] {
+                    left = left.min(column as u32);
+                    right = right.max(column as u32);
+                    top = top.min(row as u32);
+                    bottom = bottom.max(row as u32);
+                }
+            }
+        }
+        assert!(left < right && top < bottom, "the picture was painted");
+        (
+            page.x as f32 + (left + right) as f32 / 2.0,
+            (top + bottom) as f32 / 2.0,
+        )
+    }
+
+    #[test]
+    fn clicking_a_picture_alone_in_a_list_item_opens_it_whole() {
+        let mut ws = workspace();
+        let (x, y) = picture_center(&mut ws, "picture-only", "Intro\n\n- ![Shot](picture.png)\n");
+        assert!(
+            ws.pointer_press(x, y, 1),
+            "the painted picture accepts a press"
+        );
+        let Click::Picture(image) = ws.pointer_release(x, y) else {
+            panic!("the release opens the picture");
+        };
+        assert!(image.capped);
+        let pixels = ws.image_pixels(image.id).unwrap();
+        assert_eq!((pixels.width, pixels.height), (800, 200));
+    }
+
+    #[test]
+    fn clicking_a_linked_picture_follows_its_link() {
+        let mut ws = workspace();
+        let (x, y) = picture_center(
+            &mut ws,
+            "linked-picture",
+            "Before [![Shot](picture.png)](https://example.com/shot) after.\n",
+        );
+        assert!(ws.pointer_press(x, y, 1));
+        assert_eq!(
+            ws.pointer_release(x, y),
+            Click::Link(LinkOutcome::OpenUrl("https://example.com/shot".into()))
+        );
+    }
+
+    #[test]
+    fn a_picture_release_on_a_different_link_never_follows_the_pressed_link() {
+        let mut ws = workspace();
+        let (_, y) = picture_center(
+            &mut ws,
+            "same-picture-different-links",
+            concat!(
+                "Before ",
+                "[<img src=\"picture.png\" width=\"36\">](https://example.com/first)",
+                "[<img src=\"picture.png\" width=\"36\">](https://example.com/second)",
+                " after.\n",
+            ),
+        );
+        // Find adjacent painted pixels with the same raster but different links.
+        let x = (0..999)
+            .find(|&x| {
+                let (Some(left), Some(right)) = (ws.hit(x as f32, y), ws.hit((x + 1) as f32, y))
+                else {
+                    return false;
+                };
+                left.image.is_some()
+                    && left.image == right.image
+                    && left.link.is_some()
+                    && right.link.is_some()
+                    && left.link != right.link
+            })
+            .expect("two touching copies of the same picture with separate links")
+            as f32;
+        assert!(ws.pointer_press(x, y, 1));
+        assert_eq!(ws.pointer_release(x + 1.0, y), Click::Selected);
+    }
+
+    #[test]
+    fn multi_click_on_a_picture_only_block_leaves_the_next_block_unselected() {
+        let mut ws = workspace();
+        let (x, y) = picture_center(
+            &mut ws,
+            "picture-own-block",
+            "Intro\n\n- ![Shot](picture.png)\n\nNext paragraph.\n",
+        );
+        assert!(ws.hit(x, y).is_some_and(|hit| hit.image.is_some()));
+        for clicks in [2, 3] {
+            assert!(ws.pointer_press(x, y, clicks));
+            assert_eq!(ws.pointer_release(x, y), Click::Selected);
+            assert_eq!(ws.selected_text(), None, "click count {clicks}");
+        }
+    }
+
     #[test]
     fn the_picture_shot_counts_each_occurrence_once_in_reading_order() {
         let dir = temp_dir("picture-occurrences");
@@ -6593,6 +6711,8 @@ A line of text here.
         );
     }
 
+    /// The cap limits the picture to the item's text width or 400 px. Clicking
+    /// still returns the full-size raster.
     #[test]
     fn a_picture_in_a_list_item_is_drawn_capped_and_a_click_gives_it_whole() {
         let dir = temp_dir("list-picture");

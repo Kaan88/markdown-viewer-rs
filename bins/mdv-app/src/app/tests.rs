@@ -4644,7 +4644,12 @@ fn a_drag_across_a_picture_at_the_same_text_offset_does_not_zoom() {
 
 #[test]
 fn a_picture_double_click_selects_without_opening_zoom() {
-    let mut a = app(&["list-pictures.md"]);
+    let dir = std::env::temp_dir().join(format!("mdview-picture-double-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(fixture("assets/wide.png"), dir.join("picture.png")).unwrap();
+    let path = dir.join("picture.md");
+    std::fs::write(&path, "- Before ![Shot](picture.png)after.\n").unwrap();
+    let mut a = app(&[path.to_str().unwrap()]);
     let ((x, y), _) = picture_points_with_the_same_text_offset(&mut a);
     a.pointer_moved(x, y);
     a.left_press();
@@ -4653,18 +4658,11 @@ fn a_picture_double_click_selects_without_opening_zoom() {
         a.ui.zoom.is_none(),
         "zoom opened before the second press could arrive"
     );
-    let (_, px, py) = a.page_point(x, y);
-    let offset = a.ws.hit(px, py).unwrap().offset;
-    let selected = mdview_core::select::word_range(a.ws.active_document().unwrap(), offset);
-    assert_ne!(
-        selected.0, selected.1,
-        "the picture hit must have a selectable range"
-    );
     a.left_press();
     a.left_release();
     a.timers(Instant::now() + platform::double_click_time());
     assert!(a.ui.zoom.is_none(), "the double click opened zoom");
-    assert_eq!(a.ws.selection(), Some(selected));
+    assert_eq!(a.ws.selected_text().as_deref(), Some("after"));
 }
 
 #[test]
