@@ -11,15 +11,14 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
-## The pin `3e8f27b0`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, not released)
+## The pin `5156cddb`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, not released)
 
 The brief of 2026-12-12: the pin moves on, the toolkit's list pictures are taken (#366),
-and the library writers' review fixes (#368) are adopted — mdview's half of the action
-items; mdedit builds the same beside it. Three commits over `origin/main` (`d31aa84`,
-#23 library sort), one per piece.
+and the library writers' review fixes (#368) are adopted. The branch starts at
+`origin/main` (`d31aa84`, #23 library sort).
 
-- **The pin** (`34f3a4c`): every toolkit `rev` from `2fe67cb` to
-  `3e8f27b0c1d6537a69fcad8d3084a8a4fee2cde5` (the toolkit's main, after #365-#371) in the
+- **The pin moved** from `2fe67cb` to `5156cddbad3b2108c16896eef378ec8520a46a10`
+  (through `3e8f27b0` and `5f1b1d28`) in the
   eight keys of `bins/mdv-app/Cargo.toml` and the three of `bins/mdv-bench/Cargo.toml`.
   No deprecation in the range (nothing has been deprecated since 2026-11-28) and none at
   `-D warnings`; `Cargo.lock` moves the ten toolkit source revisions, no package added,
@@ -27,7 +26,10 @@ items; mdedit builds the same beside it. Three commits over `origin/main` (`d31a
   mdview calls none of it directly, and where `create_new`'s new `Unsupported` (a drive
   with neither a no-replace rename nor hard links: nothing written, the error's own words)
   reaches mdview through `Order::write` or `record_open`, it shows in the strip through
-  the same refusals as any other write error (below), which cannot panic.
+  the same refusals as any other write error (below), which cannot panic. #372 adds named
+  copies for mdedit. #374 fixes run-record creation and undo, which mdview never calls.
+  It also adds the hard-link error to the `create_new` refusal and propagates a Windows path
+  expansion error. Both use the existing status-strip handling.
 - **Pictures in lists** (`ccc0aa1`, D-007): `set_list_picture_cap(true)` on the workspace's
   renderer and the presentation's — a picture inside a list item draws no wider than the
   smaller of its item's text and 400 logical px, aspect kept; a smaller picture, a
@@ -64,17 +66,26 @@ items; mdedit builds the same beside it. Three commits over `origin/main` (`d31a
   landing between the poll's looks taken (`take()`+`running()` back, the poll's gate
   kept: fails, deterministically — the test holds the read's work and the job's last
   wake behind the poll, gates like the toolkit's own F14 hook, `notes.rs`'s `test_gates`).
-  The full workspace suite on the final head: 500 passed, 2 ignored, 0 failed.
+- The Windows release build, formatting check and workspace Clippy with `-D warnings`
+  passed at `5156cddb`. The full release workspace suite had 500 passes and 2 ignored.
 - **Shots** (`tests/shots.sh`), both themes, looked at: `list-picture-light`/`-dark`
   (the capped screenshot at 400 px in the item, its shape kept, the badge below
-  unchanged) and `list-picture-zoom-light`/`-dark` (the zoom the click opens, the picture
-  whole over the window). Against the run at the bare pin `3e8f27b0` (before the
-  fixture): 220 of the 230 byte-identical; the 10 that move (`files-pane`, `both-panes`,
-  `files-turn*`, `folder-search-*`, `notes-switch-files-*`) are the Files-pane shots,
+  unchanged) and `list-picture-zoom-light`/`-dark` (the zoom view at full resolution,
+  with the close button and zoom and pan instructions). Against the run at the bare pin
+  `3e8f27b0` before the fixture, 220 of 230 shots were byte-identical. The 10 that move
+  (`files-pane`, `both-panes`, `files-turn*`, `folder-search-*`, `notes-switch-files-*`)
+  are the Files-pane shots,
   one row lower from `list-pictures.md` — the same ten `italic.md` moved in 2026-12-11 —
   and folder search counts 30 files, not 29 (checked: the differing pixels start at the
   pane's rows, row 613).
-- **Budgets** (`docs/measurements/2026-12-12-pin-3e8f27b0-against-main.md`, 9 interleaved
+- **All 234 PNGs** from `tests/shots.sh` were byte-identical
+  between `5f1b1d28` and `5156cddb`. `shots-check.sh` passed in both runs. The capped
+  list picture and the full-resolution zoom were reviewed in both themes.
+- **Seven interleaved runs per build** against `origin/main`
+  put the median first frame at 80.4 ms on main and 78.6 ms on the branch. Private
+  memory was 25.05 and 25.09 MiB at 3 seconds. The PC was busy, with system CPU load
+  between 24% and 98%. [Method and ranges](measurements/2026-12-12-pin-5156cddb-against-main.md)
+- **Earlier budgets at `3e8f27b0`** (`docs/measurements/2026-12-12-pin-3e8f27b0-against-main.md`, 9 interleaved
   runs against `origin/main`, the PC at 45 % with 3 cargo and 8 rustc processes of other
   sessions throughout): first frame medians 82.9 and 80.4 ms, level and inside the 100 ms
   budget; private memory 26.11 and 26.12 MiB, +19 KiB. `mdview.exe` +41 KiB (+0.4 %).
@@ -84,7 +95,7 @@ items; mdedit builds the same beside it. Three commits over `origin/main` (`d31a
   `create_new`'s `Unsupported` against a real drive that has neither mechanism (no such
   drive here; the path is the ordinary io-error display). After merging: the toolkit's
   `docs/CATALOGUE.md` names mdview at an older pin; a pull request there moves it to
-  `3e8f27b0` (CLAUDE.md, "Move the pin on purpose", step 5).
+  `5156cddb` (CLAUDE.md, "Move the pin on purpose", step 5).
 
 ---
 
