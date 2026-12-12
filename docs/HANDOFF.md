@@ -35,27 +35,30 @@ fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
   top-level picture, a diagram, a formula and a floated picture draw as they did. In the
   reading view a single click on a picture the renderer reports opens its full-resolution
   raster in the diagram zoom view. The window waits through the double-click interval
-  and measures a drag before clipping to the viewport. Selecting all or changing the
-  theme cancels a held press. Scrolling, navigation and opening a dialog cancel a
-  click that was still waiting.
+  and measures a drag before clipping to the viewport. A drag that changes the selection
+  stays a drag, and zoom requires a release on the picture. Scrolling cancels a held
+  activation. Scrolling, navigation from this window or the editor, and opening a dialog
+  cancel a click that was still waiting.
   A completed remote download can enter the fetch cache while the active tab keeps its
   placeholder. The `list-pictures.md` fixture contains a 1600 × 900 image and a small badge.
-  For `--zoom-picture N`, the window counts separate visible image boxes, including repeated
-  appearances of an image from the same file.
+  The diagnostic `--zoom-picture N` samples visible hits. Very small or touching pictures
+  can be missed or counted together.
 - **The library writers' fixes** (`5b2f8f3`, D-008): `Order::write`'s and `record_open`'s
   refusal of a foreign or unreadable `library.ini` / `opened.ini` (F17) is said in
   mdview's words — "The sort could not be kept: library.ini was not written by mdview or
   mdedit, so it was left as it is." (`InvalidData`; every other error keeps its old
   framing) — and an open the log cannot take comes back from the worker as the new
   `Wake::LibraryLog` to the toast stack. A successful log write refreshes the saved times
-  and sorts the rows again. Writes that land during a scan share one follow-up scan.
-  The window discards Notes row presses when the displayed rows are out of date.
-  A refused sort keeps the existing tick and rows, and distinct refusals can appear
-  together. The Manual drag's move between groups'
+  and sorts the rows again. Writes that land during a scan share one follow-up scan,
+  while the completed scan's ages and order are applied. Notes presses track row changes
+  separately from painting so an age update alone does not cancel a click or drop.
+  A refused sort keeps the existing tick and rows. Separate refusals can appear together
+  even when their wording matches. The Manual drag's move between groups'
   files takes the note as `written_note` and writes it with `add_written_before` /
   `add_written_in_group` (F5), so brackets, `%20`, a relative path out of the folder and
   a backslash are kept. Before writing, the move checks the source removal against
-  the parser's 2,000-entry limit and the destination against its 1 MiB read limit.
+  the parser's 2,000-entry limit and checks the 1 MiB limit for both files, including
+  any UTF-8 byte order mark.
   After saving the destination, it checks the exact original source line and path again.
   If removal fails, the pane refreshes and reports the saved entry. Both the library
   times poll and the document loader use `Job::finished`.
@@ -65,8 +68,10 @@ fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
   destination write, the size limit with a BOM, preserved link text and successful, refused
   and unstarted log writes. The 14 first-review and 10 second-review regressions failed
   with the old behavior. The double-click assertion also failed with word selection
-  removed. The final Windows release builds, formatting and Clippy with `-D warnings`
-  passed. Full workspace tests passed 524, with 2 ignored and none failed.
+  removed. All 11 third-review checks failed with the old behavior, including the
+  strengthened stale-frame and load-race tests with their respective guards removed.
+  Windows release builds, formatting and Clippy with `-D warnings` passed. Full
+  workspace tests passed 532, with 2 ignored and none failed.
 - **Screenshot comparison with `origin/main` (`d31aa84`).** `tests/shots.sh` produced 230
   PNGs on main and 234 on the branch. Of the shared names, 220 were byte-identical and 10
   changed. The new `list-pictures.md` fixture adds a Files row in `files-pane`, `both-panes`,
@@ -75,7 +80,8 @@ fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
   shows 30 files searched, up from 29. The four additions are the capped picture and the
   full-resolution zoom view in light and dark. All changes and additions were inspected.
   After the second review, all 234 shots matched `94f7578` byte for byte. The sorted Notes
-  pane and picture zoom were also inspected in both themes.
+  pane and picture zoom were also inspected in both themes. After the third review,
+  all 234 shots matched `d2ca65a` byte for byte, and the shot checker passed.
 - **All 234 PNGs** from `tests/shots.sh` at the pre-review head were byte-identical
   between `5f1b1d28` and `5156cddb`. `shots-check.sh` passed in both runs. The capped
   list picture and the full-resolution zoom were reviewed in both themes.

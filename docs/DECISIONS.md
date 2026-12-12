@@ -144,9 +144,8 @@ the workspace's renderer and the presentation's, not only the reading view — a
 page show the same picture the same way. A click on a picture (the renderer's `Hit::image`,
 inline or floated) opens the existing zoom view with `image_pixels`' full-size raster, the
 view the diagram's zoom already is; the pointer shows its hand over a picture as over a
-diagram. A remote picture that has not arrived (or is gone) says "The picture could not be
-loaded" instead of opening. No cursor hint for `capped`: the hand over every picture says
-"opens whole" once, not two different hands.
+diagram. The renderer supplies picture hits for loaded rasters. A raster lost after its hit
+is reported as unavailable. Capped and uncapped picture hits use the same pointer.
 **Why.** One zoom view to keep (panning, wheel, Esc, the origin check), and one answer to
 "what does a click on a picture do" everywhere mdview draws a page.
 **Overturned by.** The owner wanting pictures (or only capped ones) to carry a distinct
