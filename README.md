@@ -118,13 +118,13 @@ a document needs it and exits when idle, so a malformed document cannot take the
 
 ## Status
 
-A personal project, used every day on Windows 11. Version 1.3.0 is on the
-[releases page](https://github.com/Kaan88/markdown-viewer-rs/releases/latest) for Windows (with its
-installer), Linux and macOS (Apple Silicon and Intel); nothing is code-signed, and the Mac files
-carry only an ad-hoc signature. The release files are built by GitHub Actions, Windows natively on
-a Windows runner, and CI runs the full test suite and every screenshot state on Windows, Linux
-and two Macs. Linux has run on KDE Plasma 6 (Wayland) and, headless, on sway; GNOME and other
-desktops have not been tried.
+A personal project, used every day on Windows 11. The
+[releases page](https://github.com/Kaan88/markdown-viewer-rs/releases/latest) has downloads for
+Windows (with an installer), Linux and macOS (Apple Silicon and Intel). Nothing is code-signed,
+and the Mac files carry only an ad-hoc signature. The release files are built by GitHub Actions,
+Windows natively on a Windows runner, and CI runs the full test suite and every screenshot state
+on Windows, Linux and two Macs. Linux has run on KDE Plasma 6 (Wayland) and, headless, on sway;
+GNOME and other desktops have not been tried.
 
 Known gaps are listed in [docs/HANDOFF.md](docs/HANDOFF.md), section 11. The larger one: tables
 always fill the page column.
