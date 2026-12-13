@@ -18,12 +18,21 @@ The app and benchmark manifests and lockfile now use
 adds no deprecation affecting mdview. Theme styles remain optional. mdview uses its existing
 theme while inheriting the shared painter, picture-decoding and preview-server fixes.
 
-Library drags, sort changes and adds use the library's coordinated writers on the same
-worker path as the open log. A short busy period is retried there. The worker keeps
-the original time of an open, and the window refreshes the sort only after a successful
-write. If a cross-group drag publishes only its destination, both groups are reloaded and
-the viewer names them in the warning. A cross-group drag changes library listings. mdview
-does not move the underlying files or offer run Undo or legacy recovery.
+Library drags, sort changes and adds use the library's coordinated writers on a worker.
+Closing waits for an accepted edit and gives any refusal or partial result its usual time
+on screen before exiting. Choosing a sort while a write is pending shows the busy warning,
+even if that sort is still selected. Opens queue on one worker, keep their original times,
+and get a retry budget when they reach the shared lock. The window refreshes the sort after
+a successful write. If a cross-group drag publishes only its destination, both groups are
+reloaded and the warning names them. mdview's drags edit listings only.
+
+### Known issues
+
+- An add can overwrite a concurrent mdedit document save of the same group at the exact instant both apps write. The add holds the library lock and the document save holds the file lock.
+- On a slow disk, a sync client's newer group file can arrive during a same-group drag's staging flush and be overwritten. mdview checks the group before the flush. Main performed no revision check during that interval.
+- If mdview stops between the two writes of a cross-group drag, the note can appear in both groups. Its file stays in place.
+- A timed-out add, drag or sort shows a generic busy warning asking the reader to try again.
+- Refresh after a drag or add reads the library on the window thread, as on main. The stable reader can wait twice per changing group file or one with invalid UTF-8.
 
 The viewer uses the toolkit renderer for local and fetched pictures and receives decoded
 pixels for zoom. It hosts the preview server through `--preview-server`. The preview
@@ -41,6 +50,12 @@ Of the original shots, 231 were byte-identical. The three differences were in di
 path labels because main was built in a scratch folder. The
 [Windows measurements](measurements/2026-12-14-release-lock-pin-against-main.md)
 record startup, memory, idle CPU and scrolling before and after the pin move.
+
+Round two kept the same toolkit pin. The Windows suite passed with 569 tests and
+two ignored measurement tests. All six isolated reversions failed their regression
+checks. All 240 screenshots matched the first round byte-for-byte. The
+[round-two measurements](measurements/2026-12-14-release-lock-pin-round-2.md)
+exercise logging a listed note at startup and leaving its worker idle.
 
 ## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, not released)
 

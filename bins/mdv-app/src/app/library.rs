@@ -6,11 +6,57 @@ use crate::notes::{LIBRARY_BUSY, LibraryWrite, MISSING, Pending, WriteError, Wri
 use crate::ui::{Act, DialogKind, Hit, Popup, PopupKind};
 use mdshared_app::library::order::Sort;
 use mdshared_app::library::tree;
+use std::io;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
+
+#[cfg(test)]
+type OpenLogPause = (mpsc::Sender<()>, mpsc::Receiver<()>);
 
 #[cfg(test)]
 thread_local! {
     pub(super) static REFUSE_OPEN_LOG_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static PAUSE_NEXT_OPEN_LOG: std::cell::RefCell<Option<OpenLogPause>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) type LibraryIo = Arc<Mutex<()>>;
+
+pub(super) struct OpenLog {
+    dir: PathBuf,
+    path: PathBuf,
+    listed: Option<PathBuf>,
+    when: SystemTime,
+    proxy: Option<LoopProxy>,
+    #[cfg(test)]
+    pause: Option<OpenLogPause>,
+}
+
+impl OpenLog {
+    fn write(self, io: &LibraryIo) -> Option<Wake> {
+        #[cfg(test)]
+        if let Some((entered, resume)) = self.pause {
+            let _ = entered.send(());
+            let _ = resume.recv_timeout(Duration::from_secs(5));
+        }
+        let note = match self.listed {
+            Some(note) => note,
+            None => {
+                let library = mdshared_app::library::read(&self.dir);
+                tree::listing(&library, &self.path)?.1.path.clone()
+            }
+        };
+        let logged = retry_busy(
+            || {
+                let _local = io.lock().unwrap_or_else(|e| e.into_inner());
+                mdshared_app::library::times::record_open_coordinated(&self.dir, &note, self.when)
+            },
+            |e| e.kind() == io::ErrorKind::WouldBlock,
+        );
+        Some(match logged {
+            Ok(()) => Wake::LibraryLogged(self.dir),
+            Err(why) => Wake::LibraryLog(crate::notes::open_not_logged(&why)),
+        })
+    }
 }
 
 /// How many opens wait for the library to be looked for; a launch names a few files.
@@ -143,37 +189,53 @@ impl App {
                 }
             },
         };
-        let path = path.to_path_buf();
-        let proxy = self.proxy.clone();
-        #[cfg(test)]
-        if REFUSE_OPEN_LOG_START.with(|refuse| refuse.replace(false)) {
-            self.library_refusal("The open could not be logged: test refused the thread");
-            return;
-        }
-        if let Err(why) = spawn_library_work(move || {
-            let note = match listed {
-                Some(note) => note,
-                None => {
-                    let library = mdshared_app::library::read(&dir);
-                    match tree::listing(&library, &path) {
-                        Some((_, entry)) => entry.path.clone(),
-                        None => return,
-                    }
-                }
-            };
-            let logged = retry_busy(
-                || mdshared_app::library::times::record_open_coordinated(&dir, &note, now),
-                |e| e.kind() == std::io::ErrorKind::WouldBlock,
-            );
-            if let Some(proxy) = proxy {
-                proxy.send_event(match logged {
-                    Ok(()) => Wake::LibraryLogged(dir),
-                    Err(why) => Wake::LibraryLog(crate::notes::open_not_logged(&why)),
-                });
-            }
+        if let Err(why) = self.queue_open_log(OpenLog {
+            dir,
+            path: path.to_path_buf(),
+            listed,
+            when: now,
+            proxy: self.proxy.clone(),
+            #[cfg(test)]
+            pause: PAUSE_NEXT_OPEN_LOG.with(|pause| pause.borrow_mut().take()),
         }) {
             self.library_refusal(&crate::notes::open_not_logged(&why));
         }
+    }
+
+    fn library_io(&mut self) -> LibraryIo {
+        self.library_io.get_or_insert_with(Default::default).clone()
+    }
+
+    /// A single worker drains opens in order. Waiting for work or for a local library edit
+    /// uses none of an open's attempts to acquire the cross-process lock.
+    fn queue_open_log(&mut self, open: OpenLog) -> io::Result<()> {
+        let open = if let Some(queue) = &self.open_log {
+            match queue.send(open) {
+                Ok(()) => return Ok(()),
+                Err(stopped) => stopped.0,
+            }
+        } else {
+            open
+        };
+        self.open_log = None;
+        #[cfg(test)]
+        if REFUSE_OPEN_LOG_START.with(|refuse| refuse.replace(false)) {
+            return Err(io::Error::other("test refused the thread"));
+        }
+        let io = self.library_io();
+        let (queue, pending) = mpsc::channel();
+        spawn_library_work(move || {
+            for mut open in std::iter::once(open).chain(pending) {
+                let proxy = open.proxy.take();
+                if let Some(wake) = open.write(&io)
+                    && let Some(proxy) = proxy
+                {
+                    proxy.send_event(wake);
+                }
+            }
+        })?;
+        self.open_log = Some(queue);
+        Ok(())
     }
 
     /// Put each refusal in the toast stack as it arrives. More than one can arrive
@@ -210,7 +272,9 @@ impl App {
     /// A sort was picked: it is kept in the library's `library.ini` and the rows are built
     /// again in it.
     pub(super) fn notes_choose_sort(&mut self, sort: Sort) {
-        if let Some(write) = self.ui.notes.sort_write(sort) {
+        if self.library_writing {
+            self.library_refusal(LIBRARY_BUSY);
+        } else if let Some(write) = self.ui.notes.sort_write(sort) {
             self.start_library_write(write);
         }
     }
@@ -315,6 +379,9 @@ impl App {
     }
 
     fn start_library_write(&mut self, write: LibraryWrite) {
+        if self.exit {
+            return;
+        }
         if self.library_writing {
             self.library_refusal(LIBRARY_BUSY);
             return;
@@ -325,8 +392,15 @@ impl App {
             return;
         };
         self.library_writing = true;
+        let io = self.library_io();
         if let Err(why) = spawn_library_work(move || {
-            let result = retry_busy(write, |e| matches!(e, WriteError::Busy));
+            let result = retry_busy(
+                || {
+                    let _local = io.lock().unwrap_or_else(|e| e.into_inner());
+                    write()
+                },
+                |e| matches!(e, WriteError::Busy),
+            );
             proxy.send_event(Wake::LibraryWritten(result));
         }) {
             self.library_written(Err(WriteError::Refused(format!(
@@ -352,11 +426,18 @@ impl App {
             }
             Ok(Written::DestinationOnly(why)) => {
                 self.ui.notes.load();
-                self.library_refusal(&why);
+                self.library_write_refusal(&why);
             }
-            Err(why) => self.library_refusal(why.message()),
+            Err(why) => self.library_write_refusal(why.message()),
         }
         self.redraw();
+    }
+
+    fn library_write_refusal(&mut self, why: &str) {
+        self.library_refusal(why);
+        if self.exit {
+            self.library_exit_notice_until = self.ws.status_expires();
+        }
     }
 
     /// The menu of groups, under the pointer.

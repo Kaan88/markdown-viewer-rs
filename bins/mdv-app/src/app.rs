@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
-    ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+    ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
@@ -258,6 +258,9 @@ struct App {
     /// in `opens_waiting` for the folder to log it in.
     library_looked: bool,
     library_writing: bool,
+    library_exit_notice_until: Option<Instant>,
+    library_io: Option<library::LibraryIo>,
+    open_log: Option<std::sync::mpsc::Sender<library::OpenLog>>,
     opens_waiting: Vec<(PathBuf, std::time::SystemTime)>,
     /// A file or folder dialog is open (off Windows, where it runs beside the window); a second
     /// request is ignored until its answer arrives.
@@ -481,6 +484,9 @@ impl App {
             library_settings,
             library_looked: false,
             library_writing: false,
+            library_exit_notice_until: None,
+            library_io: None,
+            open_log: None,
             opens_waiting: Vec::new(),
             #[cfg(not(windows))]
             dialog_open: false,
@@ -666,11 +672,19 @@ impl App {
     /// Ends the app: the window's size and the session are saved and the loop is told to stop.
     /// Once only, however often it is asked.
     fn finish(&mut self, event_loop: &ActiveEventLoop) {
-        if event_loop.exiting() {
+        if event_loop.exiting() || !self.ready_to_exit(Instant::now()) {
             return;
         }
         self.closing();
         event_loop.exit();
+    }
+
+    fn ready_to_exit(&self, now: Instant) -> bool {
+        self.exit
+            && !self.library_writing
+            && self
+                .library_exit_notice_until
+                .is_none_or(|until| now >= until)
     }
 
     /// What the window does as it closes, before the loop stops: its size and the session are
@@ -2369,6 +2383,14 @@ fn frame_report(w: &Window) -> String {
 }
 
 impl ApplicationHandler<Wake> for App {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. })
+            && self.library_exit_notice_until.is_some()
+        {
+            self.finish(event_loop);
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -2487,8 +2509,12 @@ impl ApplicationHandler<Wake> for App {
         self.started_by_editor();
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
+        let library_written = matches!(wake, Wake::LibraryWritten(_));
         self.woken(wake);
+        if library_written && self.exit {
+            self.finish(event_loop);
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -2652,8 +2678,9 @@ impl ApplicationHandler<Wake> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Focused time: the tab in front while the window has the focus.
         let showing = self.focused && !self.occluded;
-        self.ws.focus_tick(showing, std::time::Instant::now());
-        if self.exit {
+        let now = Instant::now();
+        self.ws.focus_tick(showing, now);
+        if self.ready_to_exit(now) {
             self.finish(event_loop);
             return;
         }
@@ -2687,7 +2714,11 @@ impl ApplicationHandler<Wake> for App {
         // A tab the editor asked for is closed: its preview of it is over.
         self.tell_editor_closed();
         let refining = self.refine_slice();
-        let next = self.timers(Instant::now());
+        let next = self
+            .timers(Instant::now())
+            .into_iter()
+            .chain(self.library_exit_notice_until)
+            .min();
         if refining {
             // More to measure: come straight back after any events that are waiting.
             event_loop.set_control_flow(ControlFlow::Poll);

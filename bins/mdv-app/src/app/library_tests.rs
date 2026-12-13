@@ -1054,6 +1054,125 @@ fn adding_a_note_retries_off_the_window_thread() {
 }
 
 #[test]
+fn closing_waits_for_a_confirmed_library_edit() {
+    let (_, lib, outside) = library("close-locked-add", 1);
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    let file = lib.join("Personal.md");
+    a.ui.notes.pending = Some(crate::notes::Pending {
+        file: file.clone(),
+        note: outside,
+        title: "Outside".into(),
+        group: "Personal".into(),
+    });
+    a.library_write();
+    a.command(CommandId::Exit);
+    assert!(a.exit);
+    assert!(!a.ready_to_exit(Instant::now()));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("Outside"));
+    drop(locked);
+    a.woken(receive_wake(&rx));
+    assert!(a.ready_to_exit(Instant::now()));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Outside"));
+}
+
+#[test]
+fn closing_shows_a_library_refusal_or_partial_result_before_exiting() {
+    use crate::notes::{LIBRARY_BUSY, WriteError, Written};
+    let partial =
+        "Added to Work.md. Could not remove the original from Personal.md. Check both groups.";
+    for (result, expected) in [
+        (Err(WriteError::Busy), LIBRARY_BUSY),
+        (Ok(Written::DestinationOnly(partial.into())), partial),
+    ] {
+        let mut a = app(&[]);
+        a.library_writing = true;
+        a.command(CommandId::Exit);
+        a.woken(Wake::LibraryWritten(result));
+        assert_eq!(status(&a), expected);
+        assert!(!a.library_writing);
+        let until = a.ws.status_expires().unwrap();
+        assert!(!a.ready_to_exit(until - Duration::from_millis(1)));
+        assert!(a.ready_to_exit(until));
+    }
+}
+
+#[test]
+fn choosing_the_displayed_sort_while_a_change_is_pending_warns() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("pending-sort");
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.notes_choose_sort(Sort::Name);
+    assert!(a.library_writing);
+    assert_eq!(a.ui.notes.sort(), Sort::Manual);
+    a.notes_choose_sort(Sort::Manual);
+    assert_eq!(status(&a), crate::notes::LIBRARY_BUSY);
+    drop(locked);
+    a.woken(receive_wake(&rx));
+    assert_eq!(a.ui.notes.sort(), Sort::Name);
+}
+
+#[test]
+fn queued_opens_keep_their_attempts_and_timestamps_behind_a_slow_open() {
+    let (_, lib) = drag_library("queued-opens");
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let (entered, started) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let _ = super::library::PAUSE_NEXT_OPEN_LOG.with(|gate| gate.replace(Some((entered, paused))));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.opens_waiting
+        .extend(
+            [("a/Alpha.md", 123_456), ("a/Beta.md", 123_457)].map(|(note, secs)| {
+                (
+                    lib.join(note),
+                    std::time::UNIX_EPOCH + Duration::from_secs(secs),
+                )
+            }),
+        );
+    a.library_found(crate::notes::find_library_in(Some(lib.clone())));
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The first open is still on its worker after a second worker would have timed out.
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(1000)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    drop(locked);
+    resume.send(()).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(receive_wake(&rx), Wake::LibraryLogged(_)));
+    }
+    let log = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    assert!(log.contains("123456 a/Alpha.md"), "{log}");
+    assert!(log.contains("123457 a/Beta.md"), "{log}");
+}
+
+#[test]
+fn an_open_waits_for_a_local_edit_before_retrying_the_library_lock() {
+    let (_, lib, _) = library("open-during-local-edit", 1);
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let io = a.library_io.get_or_insert_with(Default::default).clone();
+    let local = io.lock().unwrap();
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.note_opened(&lib.join("Personal/Budget.md"));
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(1000)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    drop(locked);
+    drop(local);
+    assert!(matches!(receive_wake(&rx), Wake::LibraryLogged(_)));
+}
+
+#[test]
 fn a_busy_open_log_retries_with_the_original_time() {
     let (_, lib, _) = library("locked-open", 1);
     let mut a = app_with(&lib, &[]);
