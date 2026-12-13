@@ -577,6 +577,7 @@ fn a_refused_open_log_does_not_change_the_last_opened_sort() {
     a.woken(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     assert!(status(&a).contains("The open was not logged"));
     a.notes_choose_sort(Sort::Opened);
+    a.woken(receive_wake(&rx));
     assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
 }
 
@@ -588,6 +589,7 @@ fn a_logged_open_reorders_the_current_last_opened_rows() {
     click(&mut a, Hit::PaneFace(1));
     a.woken(receive_wake(&times));
     a.notes_choose_sort(Sort::Opened);
+    a.woken(receive_wake(&logs));
     a.compose();
     assert!(row_of(&a, "Beta note") < row_of(&a, "Alpha note"));
 
@@ -622,6 +624,7 @@ fn a_pressed_notes_row_is_cancelled_when_a_logged_open_reorders_it() {
     click(&mut a, Hit::PaneFace(1));
     a.woken(receive_wake(&times));
     a.notes_choose_sort(Sort::Opened);
+    a.woken(receive_wake(&logs));
     a.compose();
 
     let beta = row_of(&a, "Beta note");
@@ -655,6 +658,7 @@ fn a_rebuilt_note_cannot_be_pressed_through_the_old_frame() {
     click(&mut a, Hit::PaneFace(1));
     a.woken(receive_wake(&times));
     a.notes_choose_sort(Sort::Opened);
+    a.woken(receive_wake(&logs));
     a.compose();
     let beta = row_of(&a, "Beta note");
     let row = a.hit_rect(Hit::NotesRow(beta)).unwrap();
@@ -687,6 +691,7 @@ fn rapid_logged_opens_share_one_followup_times_scan() {
     let (mut a, logs, times) = app_with_async_times(&lib);
     click(&mut a, Hit::PaneFace(1));
     a.notes_choose_sort(Sort::Opened);
+    a.woken(receive_wake(&logs));
     let original = receive_wake(&times);
     assert_eq!(a.ui.notes.times_reads_started, 1);
 
@@ -795,7 +800,8 @@ fn two_library_refusals_received_before_a_frame_are_both_shown() {
     a.woken(Wake::Note(crate::workspace::NoteEvent::Opened(
         lib.join("a/Alpha.md"),
     )));
-    a.woken(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    a.woken(receive_wake(&rx));
+    a.woken(receive_wake(&rx));
     a.compose();
     assert_eq!(a.toasts.current().count(), 2, "one refusal hid the other");
 }
@@ -954,6 +960,397 @@ fn drag_during(a: &mut App, from: &str, dy: f32, edit: impl FnOnce()) {
     a.compose();
 }
 
+fn assert_drop_waits_for_library_lock(fixture: &str, note: &str, distance: f32) {
+    let (_, lib) = drag_library(fixture);
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let src = lib.join("aaa.md");
+    let dst = lib.join("zzz.md");
+    let before = [std::fs::read(&src).unwrap(), std::fs::read(&dst).unwrap()];
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    drag(&mut a, note, distance);
+    assert_eq!(status(&a), crate::notes::LIBRARY_BUSY);
+    assert_eq!(std::fs::read(&src).unwrap(), before[0]);
+    assert_eq!(std::fs::read(&dst).unwrap(), before[1]);
+    drop(locked);
+}
+
+#[test]
+fn a_same_group_drop_waits_for_the_shared_library_lock() {
+    assert_drop_waits_for_library_lock("locked-single-group", "Beta note", 44.0);
+}
+
+#[test]
+fn a_cross_group_drop_waits_for_the_shared_library_lock() {
+    assert_drop_waits_for_library_lock("locked-cross-group", "Alpha note", 50.0);
+}
+
+#[test]
+fn a_same_group_drop_also_waits_for_target_writers() {
+    let (_, lib) = drag_library("locked-group-target");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let group = lib.join("aaa.md");
+    let before = std::fs::read(&group).unwrap();
+    let locked = mdshared_app::files::TargetLock::try_acquire(&group).unwrap();
+    drag(&mut a, "Beta note", 44.0);
+    assert_eq!(status(&a), crate::notes::LIBRARY_BUSY);
+    assert_eq!(std::fs::read(&group).unwrap(), before);
+    drop(locked);
+}
+
+#[test]
+fn sorting_respects_the_shared_library_lock() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("locked-order");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.notes_choose_sort(Sort::Name);
+    assert_eq!(a.ui.notes.sort(), Sort::Manual);
+    assert_eq!(status(&a), crate::notes::LIBRARY_BUSY);
+    assert!(!lib.join("library.ini").exists());
+    drop(locked);
+}
+
+#[test]
+fn reordering_groups_respects_the_shared_library_lock() {
+    let (_, lib) = drag_library("locked-group-order");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    drag(&mut a, "Zeta", 134.0);
+    assert_eq!(status(&a), crate::notes::LIBRARY_BUSY);
+    assert!(!lib.join("library.ini").exists());
+    drop(locked);
+}
+
+#[test]
+fn adding_a_note_retries_off_the_window_thread() {
+    let (_, lib, outside) = library("locked-add", 1);
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let file = lib.join("Personal.md");
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.ui.notes.pending = Some(crate::notes::Pending {
+        file: file.clone(),
+        note: outside,
+        title: "Outside".into(),
+        group: "Personal".into(),
+    });
+    a.library_write();
+    assert!(a.library_writing);
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(150)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("Outside"));
+    drop(locked);
+    a.woken(receive_wake(&rx));
+    assert!(!a.library_writing);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Outside"));
+    assert!(status(&a).contains("is in Personal now"));
+}
+
+#[test]
+fn closing_waits_for_a_confirmed_library_edit() {
+    let (_, lib, outside) = library("close-locked-add", 1);
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    let file = lib.join("Personal.md");
+    a.ui.notes.pending = Some(crate::notes::Pending {
+        file: file.clone(),
+        note: outside,
+        title: "Outside".into(),
+        group: "Personal".into(),
+    });
+    a.library_write();
+    a.command(CommandId::Exit);
+    assert!(a.exit);
+    assert!(!a.ready_to_exit(Instant::now()));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("Outside"));
+    drop(locked);
+    a.woken(receive_wake(&rx));
+    assert!(a.ready_to_exit(Instant::now()));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Outside"));
+}
+
+#[test]
+fn closing_shows_a_library_refusal_or_partial_result_before_exiting() {
+    use crate::notes::{LIBRARY_BUSY, WriteError, Written};
+    let partial =
+        "Added to Work.md. Could not remove the original from Personal.md. Check both groups.";
+    for (result, expected) in [
+        (Err(WriteError::Busy), LIBRARY_BUSY),
+        (Ok(Written::DestinationOnly(partial.into())), partial),
+    ] {
+        let mut a = app(&[]);
+        a.library_writing = true;
+        a.command(CommandId::Exit);
+        a.woken(Wake::LibraryWritten(result));
+        assert_eq!(status(&a), expected);
+        assert!(!a.library_writing);
+        let until = a.ws.status_expires().unwrap();
+        assert!(!a.ready_to_exit(until - Duration::from_millis(1)));
+        assert!(a.ready_to_exit(until));
+    }
+}
+
+#[test]
+fn closing_drains_queued_opens_and_refuses_later_ones() {
+    let (_, lib) = drag_library("close-open-log");
+    let late = lib.join("m/Late.md");
+    std::fs::write(&late, "# Late\n").unwrap();
+    let group = lib.join("zzz.md");
+    let body = std::fs::read_to_string(&group).unwrap();
+    std::fs::write(&group, format!("{body}- [Late](m/Late.md)\n")).unwrap();
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let (entered, started) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let _ = super::library::PAUSE_NEXT_OPEN_LOG.with(|gate| gate.replace(Some((entered, paused))));
+    assert!(
+        a.ui.notes.library().is_none(),
+        "the Notes pane has never read the library"
+    );
+    a.note_opened(&lib.join("a/Alpha.md"));
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    a.note_opened(&lib.join("a/Beta.md"));
+    a.note_opened(&lib.join("m/Mu.md"));
+    a.command(CommandId::Exit);
+    assert!(a.exit);
+    assert!(!a.ready_to_exit(Instant::now()));
+    a.note_opened(&late);
+    assert!(
+        a.open_log.is_none(),
+        "an open after close started another worker"
+    );
+    resume.send(()).unwrap();
+    for _ in 0..3 {
+        let wake = receive_wake(&rx);
+        assert!(matches!(wake, Wake::LibraryLogged(_)));
+        a.woken(wake);
+        assert!(!a.ready_to_exit(Instant::now()));
+    }
+    let drained = receive_wake(&rx);
+    assert!(matches!(drained, Wake::LibraryLogDrained));
+    a.woken(drained);
+    assert!(a.ready_to_exit(Instant::now()));
+    let log = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    for note in ["a/Alpha.md", "a/Beta.md", "m/Mu.md"] {
+        assert!(log.contains(note), "{log}");
+    }
+    assert!(!log.contains("Late.md"), "{log}");
+}
+
+#[test]
+fn closing_drains_opens_accepted_before_the_library_was_found() {
+    let (_, lib, _) = library("close-during-library-look", 1);
+    let mut a = app(&[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    a.note_opened(&lib.join("Personal/Budget.md"));
+    a.command(CommandId::Exit);
+    assert!(!a.ready_to_exit(Instant::now()));
+    a.woken(Wake::Library(crate::notes::find_library_in(Some(lib))));
+    assert!(!a.ws.library_offered());
+    assert!(!a.ready_to_exit(Instant::now()));
+    let logged = receive_wake(&rx);
+    assert!(matches!(logged, Wake::LibraryLogged(_)));
+    a.woken(logged);
+    let drained = receive_wake(&rx);
+    assert!(matches!(drained, Wake::LibraryLogDrained));
+    a.woken(drained);
+    assert!(a.ready_to_exit(Instant::now()));
+}
+
+#[test]
+fn closing_displays_an_open_log_refusal_before_exiting() {
+    let (_, lib, _) = library("close-open-refusal", 1);
+    std::fs::write(lib.join("opened.ini"), "# Another app's file\n").unwrap();
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    a.note_opened(&lib.join("Personal/Budget.md"));
+    a.command(CommandId::Exit);
+    let refused = receive_wake(&rx);
+    assert!(matches!(refused, Wake::LibraryLog(_)));
+    a.woken(refused);
+    let until = a.ws.status_expires().unwrap();
+    assert!(a.timers(until).is_none_or(|next| next > until));
+    assert!(
+        !a.ready_to_exit(until),
+        "the worker has yet to acknowledge the drain"
+    );
+    let drained = receive_wake(&rx);
+    assert!(matches!(drained, Wake::LibraryLogDrained));
+    a.woken(drained);
+    assert!(status(&a).contains("The open was not logged"));
+    assert!(!a.ready_to_exit(until - Duration::from_millis(1)));
+    assert!(a.ready_to_exit(until));
+}
+
+#[test]
+fn closing_dismisses_and_disables_add_confirmation() {
+    let (_, lib, outside) = library("close-add-confirmation", 1);
+    let mut a = app_with(&lib, &[outside.to_str().unwrap()]);
+    a.command(CommandId::LibraryAdd);
+    assert_eq!(
+        a.ui.dialog.as_ref().map(|d| d.kind),
+        Some(DialogKind::AddToLibrary)
+    );
+    let confirmation = a.ui.notes.pending.as_ref().unwrap().clone();
+    a.library_writing = true;
+    a.command(CommandId::Exit);
+    assert!(a.ui.dialog.is_none());
+    assert!(a.ui.notes.pending.is_none());
+    assert!(!a.ws.library_offered());
+    a.woken(Wake::LibraryWritten(Err(crate::notes::WriteError::Busy)));
+    a.command(CommandId::LibraryAdd);
+    assert!(a.ui.dialog.is_none());
+    assert!(a.ui.notes.pending.is_none());
+    // Even a stale confirmation routed after close must not consume the request.
+    a.ui.notes.pending = Some(confirmation);
+    a.library_write();
+    assert!(a.ui.notes.pending.is_some());
+    assert!(
+        !std::fs::read_to_string(lib.join("Personal.md"))
+            .unwrap()
+            .contains("Outside")
+    );
+}
+
+#[test]
+fn closing_cancels_a_held_library_drag_and_disables_sort_and_drag() {
+    let (_, lib) = drag_library("close-during-drag");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let beta = row_of(&a, "Beta note");
+    let row = a.hit_rect(Hit::NotesRow(beta)).unwrap();
+    a.pointer_moved(row.cx(), row.cy());
+    a.left_press();
+    assert!(a.ui.notes_drag.is_pressed());
+    a.library_writing = true;
+    a.command(CommandId::Exit);
+    assert!(!a.ui.notes_drag.is_pressed());
+    a.compose();
+    assert!(a.hit_rect(Hit::NotesSort).is_none());
+    assert!(!a.ui.notes.can_drag(beta));
+}
+
+#[test]
+fn choosing_the_displayed_sort_while_a_change_is_pending_warns() {
+    use mdshared_app::library::order::Sort;
+    let (_, lib) = drag_library("pending-sort");
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.notes_choose_sort(Sort::Name);
+    assert!(a.library_writing);
+    assert_eq!(a.ui.notes.sort(), Sort::Manual);
+    a.notes_choose_sort(Sort::Manual);
+    assert_eq!(status(&a), crate::notes::LIBRARY_BUSY);
+    drop(locked);
+    a.woken(receive_wake(&rx));
+    assert_eq!(a.ui.notes.sort(), Sort::Name);
+}
+
+#[test]
+fn queued_opens_keep_their_attempts_and_timestamps_behind_a_slow_open() {
+    let (_, lib) = drag_library("queued-opens");
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let (entered, started) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let _ = super::library::PAUSE_NEXT_OPEN_LOG.with(|gate| gate.replace(Some((entered, paused))));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.opens_waiting
+        .extend(
+            [("a/Alpha.md", 123_456), ("a/Beta.md", 123_457)].map(|(note, secs)| {
+                (
+                    lib.join(note),
+                    std::time::UNIX_EPOCH + Duration::from_secs(secs),
+                )
+            }),
+        );
+    a.library_found(crate::notes::find_library_in(Some(lib.clone())));
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The first open is still on its worker after a second worker would have timed out.
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(1000)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    drop(locked);
+    resume.send(()).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(receive_wake(&rx), Wake::LibraryLogged(_)));
+    }
+    let log = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    assert!(log.contains("123456 a/Alpha.md"), "{log}");
+    assert!(log.contains("123457 a/Beta.md"), "{log}");
+}
+
+#[test]
+fn an_open_waits_for_a_local_edit_before_retrying_the_library_lock() {
+    let (_, lib, _) = library("open-during-local-edit", 1);
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let io = a.library_io.get_or_insert_with(Default::default).clone();
+    let local = io.lock().unwrap();
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.note_opened(&lib.join("Personal/Budget.md"));
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(1000)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    drop(locked);
+    drop(local);
+    assert!(matches!(receive_wake(&rx), Wake::LibraryLogged(_)));
+}
+
+#[test]
+fn a_busy_open_log_retries_with_the_original_time() {
+    let (_, lib, _) = library("locked-open", 1);
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    let note = lib.join("Personal/Budget.md");
+    let opened = std::time::UNIX_EPOCH + Duration::from_secs(123_456);
+    a.opens_waiting.push((note, opened));
+    a.library_found(crate::notes::find_library_in(Some(lib.clone())));
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(150)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert!(!lib.join("opened.ini").exists());
+    drop(locked);
+    assert!(matches!(receive_wake(&rx), Wake::LibraryLogged(_)));
+    let log = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    assert!(log.contains("123456"), "{log}");
+}
+
+#[test]
+fn an_open_log_still_busy_after_retry_is_reported() {
+    let (_, lib, _) = library("open-stays-busy", 1);
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let locked = mdshared_app::library::LibraryLock::try_acquire(&lib).unwrap();
+    a.note_opened(&lib.join("Personal/Budget.md"));
+    a.woken(receive_wake(&rx));
+    assert_eq!(status(&a), crate::notes::OPEN_LOG_BUSY);
+    assert!(!lib.join("opened.ini").exists());
+    drop(locked);
+}
+
 #[test]
 fn a_drag_will_not_copy_a_replaced_source_line_even_if_the_destination_lists_the_note() {
     let (_, lib) = drag_library("drag-replaced-source");
@@ -1014,34 +1411,6 @@ fn a_refused_sort_keeps_manual_rows_and_dragging() {
 }
 
 #[test]
-fn a_source_label_edited_after_the_destination_write_is_preserved() {
-    let (_, lib) = drag_library("drag-title-changed");
-    let source = lib.join("aaa.md");
-    let destination = lib.join("zzz.md");
-    let edited = "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Revised title](<a/Alpha.md>)\n";
-    let edit = source.clone();
-    crate::notes::test_gates::after_destination::set(move || {
-        std::fs::write(edit, edited).unwrap();
-    });
-    let mut a = app_with(&lib, &[]);
-    click(&mut a, Hit::PaneFace(1));
-    drag(&mut a, "Alpha note", 50.0);
-    assert_eq!(std::fs::read_to_string(&source).unwrap(), edited);
-    assert!(
-        std::fs::read_to_string(&destination)
-            .unwrap()
-            .contains("[Alpha note](<a/Alpha.md>)")
-    );
-    let message = status(&a);
-    assert!(message.contains("Added to zzz.md"), "{message}");
-    assert!(
-        message.contains("The original line changed on disk"),
-        "{message}"
-    );
-    assert!(row_of(&a, "Revised title") < row_of(&a, "Kappa"));
-}
-
-#[test]
 fn a_source_removal_that_hides_the_entry_limit_does_not_write_the_destination() {
     let (_, lib) = drag_library("drag-source-entry-limit");
     let source = lib.join("aaa.md");
@@ -1080,27 +1449,32 @@ fn a_source_that_would_still_exceed_the_byte_limit_with_its_bom_is_not_copied() 
 }
 
 #[test]
-fn a_source_lost_after_the_destination_write_refreshes_the_rows_and_reports_the_copy() {
-    let (_, lib) = drag_library("drag-source-lost");
+fn a_busy_source_after_destination_publication_refreshes_both_groups_and_reports_the_copy() {
+    let (_, lib) = drag_library("drag-source-busy");
     let source = lib.join("aaa.md");
     let destination = lib.join("zzz.md");
-    let remove = source.clone();
-    crate::notes::test_gates::after_destination::set(move || {
-        std::fs::remove_file(remove).unwrap();
-    });
+    let keep_source = mdshared_app::files::TargetLock::try_acquire(&source).unwrap();
+    let original = std::fs::read(&source).unwrap();
     let mut a = app_with(&lib, &[]);
     click(&mut a, Hit::PaneFace(1));
     drag(&mut a, "Alpha note", 50.0);
-    assert!(
-        std::fs::read_to_string(&destination)
-            .unwrap()
-            .contains("a/Alpha.md")
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    let text = std::fs::read_to_string(&destination).unwrap();
+    assert_eq!(text.matches("a/Alpha.md").count(), 1);
+    assert_eq!(
+        a.ui.notes
+            .rows
+            .iter()
+            .filter(|row| row.label == "Alpha note")
+            .count(),
+        2
     );
-    assert!(!a.ui.notes.rows.iter().any(|r| r.label == "Beta note"));
-    assert!(row_of(&a, "Kappa") < row_of(&a, "Alpha note"));
     let message = status(&a);
-    assert!(message.contains("Added to zzz.md"), "{message}");
-    assert!(message.contains("aaa.md"), "{message}");
+    assert!(
+        message.contains("Added to zzz.md. Could not remove the original from aaa.md."),
+        "{message}"
+    );
+    drop(keep_source);
 }
 
 /// In the Manual sort a note drags into the place between two rows of its own file: the line
@@ -1548,6 +1922,36 @@ fn a_group_file_saved_between_a_moves_read_and_write_is_not_overwritten() {
     );
 }
 
+#[test]
+fn a_same_group_drop_checks_bytes_even_when_the_file_stamp_matches() {
+    let (_, lib) = drag_library("same-stamp-group");
+    let file = lib.join("aaa.md");
+    let read = std::fs::read_to_string(&file).unwrap();
+    let saved = read.replace("# Zeta", "# Work");
+    assert_eq!(saved.len(), read.len());
+    let stamp = mdshared_app::files::stamp(&file);
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let other = file.clone();
+    crate::notes::test_gates::before_write::set(move |_| {
+        std::fs::write(&other, &saved).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert_eq!(mdshared_app::files::stamp(&other), stamp);
+    });
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    drag(&mut a, "Beta note", 44.0);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        read.replace("# Zeta", "# Work")
+    );
+    assert!(status(&a).contains("nothing was moved"), "{}", status(&a));
+}
+
 /// The same for the file a note is dragged into: saved between its read and its write, it is
 /// left as saved and the source keeps its line.
 #[test]
@@ -1562,7 +1966,7 @@ fn a_destination_saved_between_its_read_and_write_is_not_overwritten() {
     assert_eq!(std::fs::read_to_string(lib.join("zzz.md")).unwrap(), saved);
     assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), source);
     assert!(
-        status(&a).contains("zzz.md changed on disk"),
+        status(&a).contains("zzz.md changed since it was read"),
         "{}",
         status(&a)
     );
@@ -1585,35 +1989,9 @@ fn a_source_saved_before_the_destination_write_stops_the_move() {
     );
     assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), saved);
     assert!(
-        status(&a).contains("aaa.md changed on disk"),
+        status(&a).contains("aaa.md changed since it was read"),
         "{}",
         status(&a)
-    );
-}
-
-/// The source's second read, for the removal, is stamped too: a save between that read and
-/// the removal's write stays, and the strip says the note is now listed in both.
-#[test]
-fn a_source_saved_between_the_removals_read_and_write_is_not_overwritten() {
-    let (_, lib) = drag_library("stamp-source-late");
-    let saved = "# Zeta\n\n- [Beta note](<a/Beta.md>)\n- [Alpha note](<a/Alpha.md>)\n- [Saved meanwhile](<a/New.md>)\n";
-    let mut a = app_with(&lib, &[]);
-    click(&mut a, Hit::PaneFace(1));
-    // The first look at aaa.md is the one before the destination write; the second is the
-    // removal's.
-    save_before_write(&lib, "aaa.md", 2, saved);
-    drag(&mut a, "Alpha note", 50.0);
-    assert_eq!(std::fs::read_to_string(lib.join("aaa.md")).unwrap(), saved);
-    assert!(
-        std::fs::read_to_string(lib.join("zzz.md"))
-            .unwrap()
-            .contains("[Alpha note](<a/Alpha.md>)")
-    );
-    let message = status(&a);
-    assert!(message.contains("Added to zzz.md"), "{message}");
-    assert!(
-        message.contains("aaa.md changed on disk just then"),
-        "{message}"
     );
 }
 

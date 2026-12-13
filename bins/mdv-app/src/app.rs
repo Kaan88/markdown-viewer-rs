@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
-    ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+    ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
@@ -157,9 +157,13 @@ pub enum Wake {
     LibraryTimes,
     /// The worker saved an open in this library's log.
     LibraryLogged(PathBuf),
-    /// The library's log of opens could not be written by its worker (`record_open`):
+    /// The library's log of opens could not be written by its worker:
     /// the text says why, for the status strip.
     LibraryLog(String),
+    /// The open-log worker has finished every open accepted before closing.
+    LibraryLogDrained,
+    /// A library edit finished on its worker.
+    LibraryWritten(Result<crate::notes::Written, crate::notes::WriteError>),
     /// The workspace opened a tab of, or wrote, a file the notes library lists.
     Note(crate::workspace::NoteEvent),
     /// A file was read and parsed on its worker (`workspace/load.rs`).
@@ -255,6 +259,11 @@ struct App {
     /// The library has been looked for ([`App::library_found`]): an open before that waits
     /// in `opens_waiting` for the folder to log it in.
     library_looked: bool,
+    library_writing: bool,
+    library_exit_notice_until: Option<Instant>,
+    library_io: Option<library::LibraryIo>,
+    open_log: Option<std::sync::mpsc::Sender<library::OpenLogWork>>,
+    open_log_draining: bool,
     opens_waiting: Vec<(PathBuf, std::time::SystemTime)>,
     /// A file or folder dialog is open (off Windows, where it runs beside the window); a second
     /// request is ignored until its answer arrives.
@@ -477,6 +486,11 @@ impl App {
             proxy: None,
             library_settings,
             library_looked: false,
+            library_writing: false,
+            library_exit_notice_until: None,
+            library_io: None,
+            open_log: None,
+            open_log_draining: false,
             opens_waiting: Vec::new(),
             #[cfg(not(windows))]
             dialog_open: false,
@@ -662,11 +676,21 @@ impl App {
     /// Ends the app: the window's size and the session are saved and the loop is told to stop.
     /// Once only, however often it is asked.
     fn finish(&mut self, event_loop: &ActiveEventLoop) {
-        if event_loop.exiting() {
+        if event_loop.exiting() || !self.ready_to_exit(Instant::now()) {
             return;
         }
         self.closing();
         event_loop.exit();
+    }
+
+    fn ready_to_exit(&self, now: Instant) -> bool {
+        self.exit
+            && !self.library_writing
+            && self.opens_waiting.is_empty()
+            && !self.open_log_draining
+            && self
+                .library_exit_notice_until
+                .is_none_or(|until| now >= until)
     }
 
     /// What the window does as it closes, before the loop stops: its size and the session are
@@ -2365,6 +2389,14 @@ fn frame_report(w: &Window) -> String {
 }
 
 impl ApplicationHandler<Wake> for App {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. })
+            && self.library_exit_notice_until.is_some()
+        {
+            self.finish(event_loop);
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -2483,14 +2515,21 @@ impl ApplicationHandler<Wake> for App {
         self.started_by_editor();
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
+        let library_progress = matches!(
+            wake,
+            Wake::LibraryWritten(_) | Wake::LibraryLogDrained | Wake::Library(_)
+        );
         self.woken(wake);
+        if self.exit && library_progress {
+            self.finish(event_loop);
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                self.exit = true;
+                self.request_exit();
                 // Ended here, not in `about_to_wait`: the loop reads an exit asked for there only
                 // after the next event, and a close that comes from the system alone (the
                 // taskbar's "Close window") is followed by none, so the window stayed open.
@@ -2648,12 +2687,13 @@ impl ApplicationHandler<Wake> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Focused time: the tab in front while the window has the focus.
         let showing = self.focused && !self.occluded;
-        self.ws.focus_tick(showing, std::time::Instant::now());
-        if self.exit {
+        let now = Instant::now();
+        self.ws.focus_tick(showing, now);
+        if self.ready_to_exit(now) {
             self.finish(event_loop);
             return;
         }
-        if self.steps.is_some() && !self.first {
+        if self.steps.is_some() && !self.first && !self.exit {
             // The steps measure scrolling a refined page, as a reader who scrolls after the
             // first second sees it; refinement itself runs first, in its usual slices.
             if self.refine_slice() {
@@ -2851,6 +2891,9 @@ fn shot(mut app: App, path: &Path) -> i32 {
         app.compose();
         app.notes_drag_for_shot(&title);
         app.compose();
+    }
+    if app.args.notes_closing {
+        app.request_exit();
     }
     // `--field-menu`: the edit menu of the box that has the keys (the palette's, or the list of
     // slides'), opened by Shift+F10 as a person would, on the box as last drawn.

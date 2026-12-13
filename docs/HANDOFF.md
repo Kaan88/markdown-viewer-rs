@@ -11,6 +11,61 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Shared library writes and picture checks at toolkit pin `6f5532b2` (2026-12-14)
+
+The app and benchmark manifests and lockfile now use
+`6f5532b2e861c60eed3875d42ce890103a5607ea` from toolkit PR #387. The range from `9d016e82`
+adds no deprecation affecting mdview. Theme styles remain optional. mdview uses its existing
+theme while inheriting the shared painter, picture-decoding and preview-server fixes.
+
+Library drags, sort changes and adds use the library's coordinated writers on a worker.
+Closing disables library edits and dismisses any open add confirmation. The window keeps
+processing events until accepted edits finish and the history worker has drained the
+opens it accepted. A refusal or partial result keeps its usual time on screen before
+exit. Choosing a sort while a write is pending shows the busy warning, even if that
+sort is still selected. Opens queue on one worker, keep their original times, and get
+a retry budget when they reach the shared lock. The window refreshes the sort after a
+successful write. If a cross-group drag publishes only its destination, both groups
+are reloaded and the warning names them. mdview's drags edit listings only.
+
+### Known issues
+
+- An add can overwrite a concurrent mdedit document save of the same group if the save lands during the add's staging flush. The add holds the library lock and the document save holds the file lock, so the two renames can happen at different times.
+- On a slow disk, a sync client's newer group file can arrive during a same-group drag's staging flush and be overwritten. mdview checks the group before the flush. Main performed no revision check during that interval.
+- If mdview stops between the two writes of a cross-group drag, the note can appear in both groups. Its file stays in place.
+- A timed-out add, drag or sort shows a generic busy warning asking the reader to try again.
+- Refresh after a drag or add reads the library on the window thread, as on main. The stable reader can wait twice per changing group file or one with invalid UTF-8.
+
+The viewer uses the toolkit renderer for local and fetched pictures and receives decoded
+pixels for zoom. It hosts the preview server through `--preview-server`. The preview
+receiver APIs `Update::apply_owned` and `wire::advertise_full_frames` are for the editor's
+client.
+
+Windows release checks passed with 564 tests and two ignored measurement tests. The
+reversion checks exercised both group locks and revisions, the destination-only
+refresh, both order writes, the add worker and retry, and the open log's lock,
+timestamp and busy message. Each of the 15 runs failed with its check disabled.
+
+The screenshot suite produced 234 PNGs on main and 240 at the new pin. The six new
+shots show the busy write, busy open log and destination-only messages in both themes.
+Of the original shots, 231 were byte-identical. The three differences were in dialog
+path labels because main was built in a scratch folder. The
+[Windows measurements](measurements/2026-12-14-release-lock-pin-against-main.md)
+record startup, memory, idle CPU and scrolling before and after the pin move.
+
+Round two kept the same toolkit pin. The Windows suite passed with 569 tests and
+two ignored measurement tests. All six isolated reversions failed their regression
+checks. All 240 screenshots matched the first round byte-for-byte. The
+[round-two measurements](measurements/2026-12-14-release-lock-pin-round-2.md)
+exercise logging a listed note at startup and leaving its worker idle.
+
+Round three added the close drain and the read-only Notes pane during shutdown. The
+Windows suite passed with 574 tests and two ignored measurement tests. Ten isolated
+reversions failed their regression checks. All 240 existing screenshots matched
+round two, and the two closing-pane screenshots cover light and dark. The
+[round-three measurements](measurements/2026-12-14-release-lock-pin-round-3.md)
+cover startup and idle with a listed note.
+
 ## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, not released)
 
 The sorted list is the last comment on #25. This branch began at `origin/main` (`e340a36`)

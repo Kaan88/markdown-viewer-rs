@@ -87,6 +87,8 @@ pub struct Args {
     /// `--notes-drag <title>`: with `--notes`, a note of the library held between the pane's
     /// rows, the drop line where it would land, for a shot. The drag is left on.
     pub notes_drag: Option<String>,
+    /// `--notes-closing`: the read-only Notes pane while the window waits to close, for a shot.
+    pub notes_closing: bool,
     /// `--present N`: start presenting at slide N (1 is the first), for shots and checks.
     pub present: Option<usize>,
     /// `--present-overview`: with `--present`, the list of slides open (for shots).
@@ -286,6 +288,7 @@ impl Args {
                 "--focus-mode" => out.focus_mode = true,
                 "--notes" => out.notes_face = true,
                 "--notes-drag" => out.notes_drag = value(&a),
+                "--notes-closing" => out.notes_closing = true,
                 "--present" => {
                     out.present = value(&a).and_then(|v| v.parse().ok()).filter(|&n| n >= 1);
                 }

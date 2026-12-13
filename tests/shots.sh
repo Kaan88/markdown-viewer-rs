@@ -118,6 +118,14 @@ shot toast-export-light --light --toast "Exported to showcase.html" --toast-kind
 shot toast-export-dark --dark --toast "Exported to showcase.html" --toast-kind export "$fx/showcase.md"
 shot toast-library-light --light --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
 shot toast-library-dark --dark --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
+for theme in light dark; do
+    shot "toast-library-busy-$theme" --"$theme" --toast-kind warn \
+        --toast "The notes library is busy. Try again in a moment." "$fx/showcase.md"
+    shot "toast-open-log-busy-$theme" --"$theme" --toast-kind warn \
+        --toast "The notes library is busy. This open was not logged." "$fx/showcase.md"
+    shot "toast-listing-copy-$theme" --"$theme" --toast-kind warn \
+        --toast "Added to Work.md. Could not remove the original from Personal.md. Check both groups." "$fx/showcase.md"
+done
 # A tab whose file is still being read on the worker: its name on the tab, its page empty.
 shot loading-light --light --size 1280x800 --loading "$fx/showcase.md"
 shot loading-dark --dark --size 1280x800 --loading "$fx/showcase.md"
@@ -426,6 +434,8 @@ sorted_settings="$(notes_settings s-sorted "$sorted")"
 for theme in light dark; do
     # The face, with a note of the library open (its row selected); a group folded is in the unit test.
     MDEDIT_SETTINGS="$full" shot "notes-pane-$theme" --"$theme" --files --notes "$nl/full/Personal/Budget.md"
+    MDEDIT_SETTINGS="$full" shot "notes-closing-$theme" --"$theme" --files --notes --notes-closing \
+        --toast-kind warn --toast "The notes library is busy. Try again in a moment." "$nl/full/Personal/Budget.md"
     MDEDIT_SETTINGS="$full" shot "notes-pane-min-$theme" --"$theme" --size 520x360 --files --notes "$nl/full/Personal/Budget.md"
     # The Files face beside it, with the two switches in its head.
     MDEDIT_SETTINGS="$full" shot "notes-switch-files-$theme" --"$theme" --files --folder "$fx" "$fx/showcase.md"

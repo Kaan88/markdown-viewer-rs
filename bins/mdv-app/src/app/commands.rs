@@ -108,7 +108,7 @@ impl App {
                 }
             }
             Hit::WinMax => self.toggle_maximized(),
-            Hit::WinClose => self.exit = true,
+            Hit::WinClose => self.request_exit(),
             Hit::NewTab => self.command(C::OpenFiles),
             Hit::CopyCode => self.copy_code_under_pointer(),
             Hit::LeaveFocus => self.command(C::FocusMode),
@@ -702,7 +702,7 @@ impl App {
             C::CloseAllTabs => {
                 self.ws.close_all();
             }
-            C::Exit => self.exit = true,
+            C::Exit => self.request_exit(),
             C::Find => {
                 self.ui.find_focused = true;
                 self.ui.find.select_all();
@@ -1260,6 +1260,8 @@ impl App {
             }
             Wake::LibraryLogged(dir) => self.ui.notes.logged_open(&dir),
             Wake::LibraryLog(why) => self.library_refusal(&why),
+            Wake::LibraryLogDrained => self.open_log_draining = false,
+            Wake::LibraryWritten(result) => self.library_written(result),
             Wake::Note(event) => match event {
                 crate::workspace::NoteEvent::Opened(path) => self.note_opened(&path),
                 crate::workspace::NoteEvent::Saved(path) => self.ui.notes.saved(&path),
@@ -1376,7 +1378,7 @@ impl App {
     pub(super) fn restart_into_update(&mut self) {
         if let Some(target) = self.ws.update_relaunch_target() {
             self.restart = Some(target);
-            self.exit = true;
+            self.request_exit();
         }
     }
 
@@ -1446,6 +1448,9 @@ impl App {
     pub(super) fn timers(&mut self, now: Instant) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        if let Some(until) = self.library_exit_notice_until.filter(|&until| until > now) {
+            at(until);
+        }
         if let Some((_, due, _)) = &self.picture_click {
             if now < *due {
                 at(*due);
@@ -1773,7 +1778,7 @@ impl App {
                 avg(|t| t.copy),
                 avg(|t| t.present),
             );
-            self.exit = true;
+            self.request_exit();
             return;
         }
         self.steps = Some(n - 1);
