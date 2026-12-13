@@ -118,6 +118,14 @@ shot toast-export-light --light --toast "Exported to showcase.html" --toast-kind
 shot toast-export-dark --dark --toast "Exported to showcase.html" --toast-kind export "$fx/showcase.md"
 shot toast-library-light --light --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
 shot toast-library-dark --dark --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
+for theme in light dark; do
+    shot "toast-library-busy-$theme" --"$theme" --toast-kind warn \
+        --toast "The notes library is busy. Try again in a moment." "$fx/showcase.md"
+    shot "toast-open-log-busy-$theme" --"$theme" --toast-kind warn \
+        --toast "The notes library is busy. This open was not logged." "$fx/showcase.md"
+    shot "toast-listing-copy-$theme" --"$theme" --toast-kind warn \
+        --toast "Added to Work.md. Could not remove the original from Personal.md. Check both groups." "$fx/showcase.md"
+done
 # A tab whose file is still being read on the worker: its name on the tab, its page empty.
 shot loading-light --light --size 1280x800 --loading "$fx/showcase.md"
 shot loading-dark --dark --size 1280x800 --loading "$fx/showcase.md"

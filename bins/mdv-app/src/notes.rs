@@ -1,6 +1,6 @@
 //! The Notes face of the Files pane: mdedit's notes library in the viewer, written to only
 //! through the shared writers (adding a file, and the Manual sort's drags; the open log is
-//! the toolkit's `record_open`).
+//! the toolkit's `record_open_coordinated`).
 //!
 //! The library is mdedit's: its folder is named by `library_dir` in mdedit's `settings.ini`,
 //! found and read by [`mdshared_app::library::put`], and its rows are the shared
@@ -18,19 +18,19 @@ use crate::chrome::{Ctx, glyph};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::ui::{Hit, Scroller, Side, Ui};
 use crate::workspace::Workspace;
-use mdshared_app::files::FileStamp;
 use mdshared_app::job::Job;
 use mdshared_app::library::order::{self, Order, Sort};
 use mdshared_app::library::put::{self, PutError};
 use mdshared_app::library::times::Times;
 use mdshared_app::library::tree::{self, Kind, Row};
-use mdshared_app::library::{self, Library};
+use mdshared_app::library::{self, GroupEdit, Library, LibraryLock};
 use mdshared_ui::anim::Animator;
 use mdshared_ui::dnd;
 use mdshared_ui::pane::{
     HEAD, HEAD_ACTION, ROW, ROW_H, Switch, draw_head, draw_head_switches, draw_row_fill,
 };
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,6 +40,47 @@ pub const NO_FOLDER: &str = "No library folder yet";
 pub const NO_NOTES: &str = "No notes yet";
 pub const NO_LIBRARY: &str = "There is no notes library: mdedit's settings were not found.";
 pub const NEEDS_FILE: &str = "Save this file first: the library keeps links to files.";
+pub const LIBRARY_BUSY: &str = "The notes library is busy. Try again in a moment.";
+pub const OPEN_LOG_BUSY: &str = "The notes library is busy. This open was not logged.";
+
+pub type LibraryWrite = Box<dyn Fn() -> Result<Written, WriteError> + Send>;
+
+pub enum Written {
+    Unchanged,
+    Sort(Order),
+    Reload,
+    Added { file: PathBuf, title: String },
+    DestinationOnly(String),
+}
+
+#[derive(Debug)]
+pub enum WriteError {
+    Busy,
+    Refused(String),
+}
+
+impl From<String> for WriteError {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
+    }
+}
+
+impl WriteError {
+    fn io(error: io::Error, explain: impl FnOnce(&io::Error) -> String) -> Self {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            Self::Busy
+        } else {
+            Self::Refused(explain(&error))
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Busy => LIBRARY_BUSY,
+            Self::Refused(why) => why,
+        }
+    }
+}
 
 pub fn added(title: &str, group: &str) -> String {
     format!("\u{201c}{title}\u{201d} is in {group} now.")
@@ -93,6 +134,9 @@ pub fn sort_not_kept(dir: &Path, why: &std::io::Error) -> String {
 /// is not the library apps' own, or the log could not be written. The open itself happened;
 /// only the "Last opened" sort will not show it.
 pub fn open_not_logged(why: &std::io::Error) -> String {
+    if why.kind() == io::ErrorKind::WouldBlock {
+        return OPEN_LOG_BUSY.into();
+    }
     if why.kind() == std::io::ErrorKind::InvalidData {
         return format!(
             "The open was not logged: {} was not written by mdview or mdedit, so it was \
@@ -117,8 +161,7 @@ fn name_of(file: &Path) -> String {
 ///
 /// The read is the toolkit's bounded one ([`library::read_text_bounded`]): a file over the
 /// library's limit ([`library::MAX_FILE_BYTES`]) is refused and never read past it. The
-/// stamp is the file's as the read found it: [`write_library_text`] takes it back and writes
-/// only while it holds.
+/// stamp checks for a save during the read.
 fn library_text(file: &Path) -> Result<LibraryText, String> {
     use mdshared_app::library::ReadTextError;
     let stamp = mdshared_app::files::stamp(file);
@@ -136,7 +179,7 @@ fn library_text(file: &Path) -> Result<LibraryText, String> {
     if mdshared_app::files::stamp(file) != stamp {
         return Err(changed_under_you(file));
     }
-    Ok(LibraryText { text, bom, stamp })
+    Ok(LibraryText { text, bom })
 }
 
 /// A library file as [`library_text`] read it.
@@ -144,8 +187,6 @@ fn library_text(file: &Path) -> Result<LibraryText, String> {
 struct LibraryText {
     text: String,
     bom: bool,
-    /// The file's stamp at the read: what a write of it is checked against.
-    stamp: FileStamp,
 }
 
 fn check_library_text_size(file: &Path, text: &str, bom: bool) -> Result<(), String> {
@@ -159,29 +200,28 @@ fn check_library_text_size(file: &Path, text: &str, bom: bool) -> Result<(), Str
 }
 
 /// Writes a library file's new text, with the byte order mark it had, through
-/// `files::replace`: a temporary name of its own beside the file, the file's permissions kept,
-/// and nothing left behind when it fails. `read` is the file's stamp when the text this one
-/// was made from was read: a file that is no longer that one (mdedit, or another program,
-/// saved it in between) is not written over, and `changed` says so.
-fn write_library_text(
-    file: &Path,
-    text: &str,
-    bom: bool,
-    read: FileStamp,
-    changed: impl FnOnce() -> String,
-) -> Result<(), String> {
-    check_library_text_size(file, text, bom)?;
+/// `files::replace` under the same target lock as a coordinated replacement. Compare the
+/// reviewed bytes while holding both the library and target locks.
+fn write_library_text(file: &Path, text: &str, read: &LibraryText) -> Result<(), WriteError> {
+    check_library_text_size(file, text, read.bom)?;
+    let target = mdshared_app::files::TargetLock::try_acquire(file)
+        .map_err(|e| WriteError::io(e, |e| write_failed(file, e)))?;
     #[cfg(test)]
     test_gates::before_write::run(file);
-    if mdshared_app::files::stamp(file) != read {
-        return Err(changed());
-    }
     let mut bytes = Vec::with_capacity(text.len() + 3);
-    if bom {
+    if read.bom {
         bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     }
     bytes.extend_from_slice(text.as_bytes());
-    mdshared_app::files::replace(file, &bytes).map_err(|e| write_failed(file, &e))
+    let current = library_text(target.target())?;
+    if current.text != read.text || current.bom != read.bom {
+        return Err(changed_under_you(file).into());
+    }
+    target
+        .check_current(file)
+        .map_err(|e| WriteError::io(e, |_| changed_under_you(file)))?;
+    mdshared_app::files::replace(target.target(), &bytes)
+        .map_err(|e| WriteError::io(e, |e| write_failed(file, e)))
 }
 
 /// Whether `line` of a library file's text is the note naming `path`.
@@ -190,11 +230,6 @@ fn note_at(text: &str, dir: &Path, line: usize, path: &Path) -> bool {
         .entries
         .iter()
         .any(|e| e.line == line && mdshared_app::paths::same_path(&e.path, path))
-}
-
-/// The original bytes of a line in decoded UTF-8, including any line ending.
-fn source_line(text: &str, line: usize) -> Option<&str> {
-    text.split_inclusive('\n').nth(line.checked_sub(1)?)
 }
 
 /// Checks that removal would take exactly one listed entry. At the parser's entry limit,
@@ -216,23 +251,47 @@ fn source_without_note(text: &str, dir: &Path, line: usize, path: &Path) -> Resu
     Ok(removed)
 }
 
-/// Rechecks the exact line and the note's path after the destination write. Apply the
-/// removal to this fresh source text so unrelated edits survive the move.
-fn remove_moved_note(
-    file: &Path,
+fn move_between_groups(
     dir: &Path,
-    line: usize,
-    path: &Path,
-    original: &str,
-) -> Result<(), String> {
-    let LibraryText { text, bom, stamp } = library_text(file)?;
-    if source_line(&text, line) != Some(original) {
-        return Err("The original line changed on disk.".into());
+    file: &Path,
+    from: &LibraryText,
+    removed: &str,
+    to_file: &Path,
+    to: &LibraryText,
+    added: &str,
+) -> Result<Written, WriteError> {
+    check_library_text_size(file, removed, from.bom)?;
+    check_library_text_size(to_file, added, to.bom)?;
+    #[cfg(test)]
+    {
+        test_gates::before_write::run(file);
+        test_gates::before_write::run(to_file);
     }
-    let removed = source_without_note(&text, dir, line, path)?;
-    write_library_text(file, &removed, bom, stamp, || {
-        format!("{} changed on disk just then.", name_of(file))
-    })
+    match library::move_listing(
+        dir,
+        GroupEdit {
+            file,
+            before: &from.text,
+            after: removed,
+            bom: from.bom,
+        },
+        GroupEdit {
+            file: to_file,
+            before: &to.text,
+            after: added,
+            bom: to.bom,
+        },
+    ) {
+        Ok(()) => Ok(Written::Reload),
+        Err(e) if e.destination_written => Ok(Written::DestinationOnly(format!(
+            "Added to {}. Could not remove the original from {}. Check both groups.",
+            name_of(to_file),
+            name_of(file),
+        ))),
+        Err(e) => Err(WriteError::io(e.error, |e| {
+            format!("Nothing was moved. {e}. Read the library again (Refresh) before retrying.")
+        })),
+    }
 }
 
 fn not_text(file: &Path) -> String {
@@ -771,207 +830,138 @@ impl Notes {
             .map(|r| PathBuf::from(&r.key))
     }
 
-    /// Applies the drop of `held` at `at` (the place the pointer left it at, a row boundary):
-    /// the toolkit's writers rewrite the group files (nothing else in them moves a byte, and
-    /// the notes themselves are never written), the group's place goes into `library.ini`, and
-    /// the library is read again so the rows are the new order. `Err` says why in the viewer's
-    /// words; a drop where the row already stands writes nothing and is `Ok`.
-    pub fn apply_drop(&mut self, held: &Held, at: usize) -> Result<(), String> {
-        let Some(library) = self.library.clone() else {
-            return Ok(());
-        };
-        match held {
-            Held::Group { file, .. } => self.move_group(&library, file, at),
-            Held::Note { .. } => self.move_note(&library, held, at),
-        }
-    }
-
-    /// The held group into the place between the rows: above the next group at or after `at`
-    /// (`tree::group_drop`; the end when there is none), through `Order::move_group` and
-    /// `Order::write`.
-    fn move_group(&mut self, library: &Library, file: &Path, at: usize) -> Result<(), String> {
-        let before = tree::group_drop(&self.rows, at)
-            .and_then(|i| self.rows.get(i))
-            .map(|r| PathBuf::from(&r.key));
-        let mut order = self.order.clone();
-        if !order.move_group(library, file, before.as_deref()) {
-            return Ok(());
-        }
-        let Some(dir) = self.dir.clone() else {
-            return Ok(());
-        };
-        // Only the groups' order is this window's change: a sort mdedit chose since the
-        // library was read here stays in the file (`Order::write_merged`).
-        order
-            .write_merged(&dir, &self.order)
-            .map_err(|e| sort_not_kept(&dir, &e))?;
-        self.load();
-        Ok(())
-    }
-
-    /// The held note into the place between the rows (`tree::note_drop` gives the group, the
-    /// section and the note it goes above). In its own file that is one write; into another,
-    /// the new place first and the old line second, so that whatever goes wrong the note is
-    /// listed somewhere.
-    fn move_note(&mut self, library: &Library, held: &Held, at: usize) -> Result<(), String> {
-        let Held::Note {
-            path, line, file, ..
-        } = held
-        else {
-            return Ok(());
-        };
-        // Above the first group there is nowhere to drop.
-        let Some(drop) = tree::note_drop(&self.rows, at) else {
-            return Ok(());
-        };
-        // The group it goes into: the group row the drop names, remembered by its file.
-        let Some(group_row) = self.rows.get(drop.group) else {
-            return Ok(());
-        };
-        let to_file = PathBuf::from(&group_row.key);
+    /// Plan a drop using the displayed rows. All reads and writes for it happen on the worker.
+    pub fn drop_write(&self, held: &Held, at: usize) -> Option<LibraryWrite> {
+        let library = self.library.as_ref()?;
         let dir = library.dir.clone();
-        // The note the rows show on the line the drop goes above. The line is from the last
-        // load: in the file as it is now, it must still be that note, or the drop would land
-        // above another.
-        let shown_before = drop.before.map(|before| {
-            let shown = self.rows[drop.group + 1..]
-                .iter()
-                .take_while(|r| r.kind != Kind::Group)
-                .find_map(|r| match &r.kind {
-                    Kind::Note { path, line, .. } if *line == before => Some(path.clone()),
-                    _ => None,
+        match held {
+            Held::Group { file, .. } => {
+                let before = tree::group_drop(&self.rows, at)
+                    .and_then(|i| self.rows.get(i))
+                    .map(|r| PathBuf::from(&r.key));
+                let mut order = self.order.clone();
+                if !order.move_group(library, file, before.as_deref()) {
+                    return None;
+                }
+                let read = self.order.clone();
+                Some(Box::new(move || {
+                    order
+                        .write_merged_coordinated(&dir, &read)
+                        .map_err(|e| WriteError::io(e, |e| sort_not_kept(&dir, e)))?;
+                    Ok(Written::Reload)
+                }))
+            }
+            Held::Note {
+                path, line, file, ..
+            } => {
+                let drop = tree::note_drop(&self.rows, at)?;
+                let to_file = PathBuf::from(&self.rows.get(drop.group)?.key);
+                // Check the drop anchor against the note the user actually saw.
+                let shown_before = drop.before.map(|before| {
+                    self.rows[drop.group + 1..]
+                        .iter()
+                        .take_while(|r| r.kind != Kind::Group)
+                        .find_map(|r| match &r.kind {
+                            Kind::Note { path, line, .. } if *line == before => Some(path.clone()),
+                            _ => None,
+                        })
                 });
-            (before, shown)
-        });
-        let before_is_shown = |text: &str, dir: &Path| match &shown_before {
-            None => true,
-            Some((before, Some(shown))) => note_at(text, dir, *before, shown),
-            Some((_, None)) => false,
-        };
-        if mdshared_app::paths::same_path(&to_file, file) {
-            let LibraryText { text, bom, stamp } = library_text(file)?;
-            // The line is checked where it stands, in the text just read, and so is the
-            // note it is dropped above: the line number is from the last load.
-            if !note_at(&text, &dir, *line, path) || !before_is_shown(&text, &dir) {
-                return Err(changed_under_you(file));
+                let (file, path, line) = (file.clone(), path.clone(), *line);
+                Some(Box::new(move || {
+                    let before_is_shown = |text: &str| match (drop.before, &shown_before) {
+                        (None, _) => true,
+                        (Some(before), Some(Some(shown))) => note_at(text, &dir, before, shown),
+                        _ => false,
+                    };
+                    if mdshared_app::paths::same_path(&to_file, &file) {
+                        let _lock = LibraryLock::try_acquire(&dir)
+                            .map_err(|e| WriteError::io(e, |e| write_failed(&file, e)))?;
+                        let read = library_text(&file)?;
+                        if !note_at(&read.text, &dir, line, &path) || !before_is_shown(&read.text) {
+                            return Err(changed_under_you(&file).into());
+                        }
+                        let new = match drop.before {
+                            Some(before) => order::move_note_before(&read.text, line, before),
+                            None if drop.section.is_empty() => {
+                                library::move_note_in_group(&read.text, line)
+                            }
+                            None => library::move_note(&read.text, line, &drop.section),
+                        };
+                        let Some(new) = new else {
+                            return Ok(Written::Unchanged);
+                        };
+                        let was = library::parse(&read.text, &dir);
+                        let now = library::parse(&new, &dir);
+                        if now.entries.len() != was.entries.len()
+                            || !now.entries.iter().any(|e| tree::same_note(&e.path, &path))
+                        {
+                            return Err(read_back(&file).into());
+                        }
+                        write_library_text(&file, &new, &read)?;
+                        return Ok(Written::Reload);
+                    }
+
+                    let from = library_text(&file)?;
+                    let removed = source_without_note(&from.text, &dir, line, &path)
+                        .map_err(|why| {
+                            format!(
+                                "Could not remove the source line from {}, so nothing was moved. {why}",
+                                name_of(&file)
+                            )
+                        })?;
+                    let Some(written) = library::written_note(&from.text, line) else {
+                        return Err(changed_under_you(&file).into());
+                    };
+                    let to = library_text(&to_file)?;
+                    if !before_is_shown(&to.text) {
+                        return Err(changed_under_you(&to_file).into());
+                    }
+                    let added = match drop.before {
+                        Some(before) => order::add_written_before(&to.text, before, &written),
+                        None => library::add_written_in_group(&to.text, &drop.section, &written),
+                    }
+                    .ok_or_else(|| read_back(&to_file))?;
+                    move_between_groups(&dir, &file, &from, &removed, &to_file, &to, &added)
+                }))
             }
-            let new = match drop.before {
-                Some(before) => order::move_note_before(&text, *line, before),
-                // The group's own notes end before the first section heading.
-                None if drop.section.is_empty() => library::move_note_in_group(&text, *line),
-                None => library::move_note(&text, *line, &drop.section),
-            };
-            let Some(new) = new else {
-                // Already where it was dropped (before itself, or at a section's end).
-                return Ok(());
-            };
-            let was = library::parse(&text, &dir);
-            let now = library::parse(&new, &dir);
-            if now.entries.len() != was.entries.len()
-                || !now.entries.iter().any(|e| tree::same_note(&e.path, path))
-            {
-                return Err(read_back(file));
-            }
-            write_library_text(file, &new, bom, stamp, || changed_under_you(file))?;
-            self.load();
-            Ok(())
-        } else {
-            // The note as its own file has it on that line, so the move keeps the link as
-            // it was written (the toolkit's F5): brackets, `%20`, a relative path out of
-            // the folder, a backslash — none is rebuilt from the title and the path.
-            let LibraryText {
-                text: from_text,
-                bom: from_bom,
-                stamp: from_stamp,
-            } = library_text(file)?;
-            let Some(original) = source_line(&from_text, *line) else {
-                return Err(changed_under_you(file));
-            };
-            source_without_note(&from_text, &dir, *line, path)
-                .and_then(|removed| check_library_text_size(file, &removed, from_bom))
-                .map_err(|why| {
-                    format!(
-                        "Could not remove the source line from {}, so nothing was moved. {why}",
-                        name_of(file)
-                    )
-                })?;
-            let Some(written) = library::written_note(&from_text, *line) else {
-                return Err(changed_under_you(file));
-            };
-            // The new place first, then the old line goes, so that whatever
-            // goes wrong the note is listed somewhere.
-            let LibraryText {
-                text: to_text,
-                bom: to_bom,
-                stamp: to_stamp,
-            } = library_text(&to_file)?;
-            if !before_is_shown(&to_text, &dir) {
-                return Err(changed_under_you(&to_file));
-            }
-            let added = match drop.before {
-                Some(before) => order::add_written_before(&to_text, before, &written),
-                None => library::add_written_in_group(&to_text, &drop.section, &written),
-            };
-            let Some(added) = added else {
-                return Err(read_back(&to_file));
-            };
-            let was = library::parse(&to_text, &dir);
-            let now = library::parse(&added, &dir);
-            let occurrences = |notes: &[library::Entry]| {
-                notes
-                    .iter()
-                    .filter(|e| tree::same_note(&e.path, path))
-                    .count()
-            };
-            if now.entries.len() != was.entries.len() + 1
-                || occurrences(&now.entries) != occurrences(&was.entries) + 1
-            {
-                return Err(read_back(&to_file));
-            }
-            // The source is looked at once more before anything is written: one that
-            // changed since its read would leave the note listed twice.
-            #[cfg(test)]
-            test_gates::before_write::run(file);
-            if mdshared_app::files::stamp(file) != from_stamp {
-                return Err(changed_under_you(file));
-            }
-            write_library_text(&to_file, &added, to_bom, to_stamp, || {
-                changed_under_you(&to_file)
-            })?;
-            #[cfg(test)]
-            test_gates::after_destination::run();
-            let removed = remove_moved_note(file, &dir, *line, path, original);
-            self.load();
-            removed.map_err(|why| {
-                format!(
-                    "Added to {}. Could not remove the original from {}. {why}",
-                    name_of(&to_file),
-                    name_of(file)
-                )
-            })
         }
     }
 
-    /// The reader picked `sort` for this library: it is set and written to `library.ini` in the
-    /// library's folder, and the rows are built again. A refused write keeps the previous sort.
-    pub fn choose_sort(&mut self, sort: Sort) -> Result<(), String> {
+    /// Keep a sort change without replacing a group order written since the last read.
+    pub fn sort_write(&self, sort: Sort) -> Option<LibraryWrite> {
         if self.order.sort == sort {
-            return Ok(());
+            return None;
         }
-        let mut order = self.order.clone();
+        let read = self.order.clone();
+        let mut order = read.clone();
         order.sort = sort;
-        // Only the sort is this window's change: a group order mdedit wrote since the
-        // library was read here stays in the file, and what was written is the order from
-        // now on (`Order::write_merged`, with the order last read or written).
-        if let Some(dir) = self.dir.as_deref() {
-            order = order
-                .write_merged(dir, &self.order)
-                .map_err(|e| sort_not_kept(dir, &e))?;
-        }
+        let dir = self.dir.clone();
+        Some(Box::new(move || {
+            let order = match &dir {
+                Some(dir) => order
+                    .write_merged_coordinated(dir, &read)
+                    .map_err(|e| WriteError::io(e, |e| sort_not_kept(dir, e)))?,
+                None => order.clone(),
+            };
+            Ok(Written::Sort(order))
+        }))
+    }
+
+    pub fn show_written_sort(&mut self, order: Order) {
         self.order = order;
         self.row_stamp += 1;
         self.rearrange();
         self.rebuild();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn choose_sort(&mut self, sort: Sort) -> Result<(), String> {
+        if let Some(write) = self.sort_write(sort) {
+            let Written::Sort(order) = write().map_err(|e| e.message().to_owned())? else {
+                unreachable!();
+            };
+            self.show_written_sort(order);
+        }
         Ok(())
     }
 
@@ -995,14 +985,25 @@ impl Notes {
         self.rows.is_empty().then_some(self.no_rows)
     }
 
-    /// Writes `note` into the library file `file` and reads the library again. Gives the title
-    /// and the group's name for the toast.
-    pub fn put(&mut self, file: &Path, note: &Path) -> Result<(String, String), String> {
-        let dir = self.dir.clone().ok_or_else(|| NO_LIBRARY.to_string())?;
-        let title = put::put_note(file, &[], note, &dir).map_err(|e| not_added(file, &e))?;
-        self.load();
-        let group = self
-            .library
+    pub fn put_write(&self, file: PathBuf, note: PathBuf) -> Option<LibraryWrite> {
+        let dir = self.dir.clone()?;
+        Some(Box::new(move || {
+            let title =
+                put::put_note_coordinated(&file, &[], &note, &dir).map_err(|why| match why {
+                    put::CoordinatedPutError::Put(e) => WriteError::Refused(not_added(&file, &e)),
+                    put::CoordinatedPutError::Lock(e) => {
+                        WriteError::io(e, |e| write_failed(&file, e))
+                    }
+                })?;
+            Ok(Written::Added {
+                file: file.clone(),
+                title,
+            })
+        }))
+    }
+
+    pub fn added_group(&self, file: &Path) -> String {
+        self.library
             .as_ref()
             .and_then(|l| {
                 l.groups
@@ -1012,10 +1013,20 @@ impl Notes {
             .map(|g| g.name.clone())
             .unwrap_or_else(|| {
                 file.file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default()
-            });
-        Ok((title, group))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+    }
+
+    #[cfg(test)]
+    fn put(&mut self, file: &Path, note: &Path) -> Result<(String, String), String> {
+        let write = self.put_write(file.into(), note.into()).unwrap();
+        let Written::Added { title, .. } = write().map_err(|e| e.message().to_owned())? else {
+            unreachable!();
+        };
+        self.load();
+        Ok((title, self.added_group(file)))
     }
 
     /// The title the library lists `note` under, from the library as last read.
@@ -1413,24 +1424,6 @@ pub(crate) mod test_gates {
             }
         }
     }
-
-    pub(crate) mod after_destination {
-        use std::cell::RefCell;
-
-        thread_local! {
-            static EDIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-        }
-
-        pub(crate) fn set(f: impl FnOnce() + 'static) {
-            EDIT.with(|edit| *edit.borrow_mut() = Some(Box::new(f)));
-        }
-
-        pub(crate) fn run() {
-            if let Some(f) = EDIT.with(|edit| edit.borrow_mut().take()) {
-                f();
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1560,7 +1553,6 @@ mod tests {
         std::fs::write(&file, vec![b'x'; library::MAX_FILE_BYTES]).unwrap();
         let read = library_text(&file).expect("at the limit it is read");
         assert_eq!(read.text.len(), library::MAX_FILE_BYTES);
-        assert_eq!(read.stamp, mdshared_app::files::stamp(&file));
         // What is not UTF-8 text and what is not there are said in the pane's words.
         std::fs::write(&file, [0xFF, 0xFE, b'x', 0]).unwrap();
         assert_eq!(

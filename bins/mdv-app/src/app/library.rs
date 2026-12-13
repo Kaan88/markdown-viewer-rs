@@ -1,13 +1,12 @@
-//! The notes library in the window: the Notes face's clicks, and "Add this file to the notes
-//! library…" (the viewer's one write to it; see `crate::notes`).
+//! The notes library in the window, with writes dispatched to a worker.
 
 use super::*;
 use crate::menu::{Item, Menu};
-use crate::notes::{MISSING, Pending};
+use crate::notes::{LIBRARY_BUSY, LibraryWrite, MISSING, Pending, WriteError, Written};
 use crate::ui::{Act, DialogKind, Hit, Popup, PopupKind};
 use mdshared_app::library::order::Sort;
 use mdshared_app::library::tree;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[cfg(test)]
 thread_local! {
@@ -17,15 +16,23 @@ thread_local! {
 /// How many opens wait for the library to be looked for; a launch names a few files.
 const OPENS_KEPT: usize = 64;
 
-fn spawn_open_log(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
-    #[cfg(test)]
-    if REFUSE_OPEN_LOG_START.with(|refuse| refuse.replace(false)) {
-        return Err(std::io::Error::other("test refused the thread"));
-    }
+fn spawn_library_work(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     std::thread::Builder::new()
-        .name("mdview-open-log".into())
+        .name("mdview-library-write".into())
         .spawn(work)
         .map(drop)
+}
+
+/// A competing write usually needs only a few milliseconds. Wait on the worker for up to
+/// 750 ms, with a bounded number of attempts. No library or target guard is held while waiting.
+fn retry_busy<T, E>(write: impl Fn() -> Result<T, E>, busy: impl Fn(&E) -> bool) -> Result<T, E> {
+    for _ in 0..15 {
+        match write() {
+            Err(e) if busy(&e) => std::thread::sleep(Duration::from_millis(50)),
+            result => return result,
+        }
+    }
+    write()
 }
 
 impl App {
@@ -138,7 +145,12 @@ impl App {
         };
         let path = path.to_path_buf();
         let proxy = self.proxy.clone();
-        if let Err(why) = spawn_open_log(move || {
+        #[cfg(test)]
+        if REFUSE_OPEN_LOG_START.with(|refuse| refuse.replace(false)) {
+            self.library_refusal("The open could not be logged: test refused the thread");
+            return;
+        }
+        if let Err(why) = spawn_library_work(move || {
             let note = match listed {
                 Some(note) => note,
                 None => {
@@ -149,7 +161,10 @@ impl App {
                     }
                 }
             };
-            let logged = mdshared_app::library::times::record_open(&dir, &note, now);
+            let logged = retry_busy(
+                || mdshared_app::library::times::record_open_coordinated(&dir, &note, now),
+                |e| e.kind() == std::io::ErrorKind::WouldBlock,
+            );
             if let Some(proxy) = proxy {
                 proxy.send_event(match logged {
                     Ok(()) => Wake::LibraryLogged(dir),
@@ -195,8 +210,8 @@ impl App {
     /// A sort was picked: it is kept in the library's `library.ini` and the rows are built
     /// again in it.
     pub(super) fn notes_choose_sort(&mut self, sort: Sort) {
-        if let Err(why) = self.ui.notes.choose_sort(sort) {
-            self.library_refusal(&why);
+        if let Some(write) = self.ui.notes.sort_write(sort) {
+            self.start_library_write(write);
         }
     }
 
@@ -209,8 +224,8 @@ impl App {
         held: crate::notes::Held,
         place: mdshared_ui::dnd::Place,
     ) {
-        if let Err(why) = self.ui.notes.apply_drop(&held, place.index()) {
-            self.library_refusal(&why);
+        if let Some(write) = self.ui.notes.drop_write(&held, place.index()) {
+            self.start_library_write(write);
         }
     }
 
@@ -292,16 +307,56 @@ impl App {
         let Some(p) = self.ui.notes.pending.take() else {
             return;
         };
-        match self.ui.notes.put(&p.file, &p.note) {
-            Ok((title, group)) => {
+        if let Some(write) = self.ui.notes.put_write(p.file, p.note) {
+            self.start_library_write(write);
+        } else {
+            self.library_refusal(crate::notes::NO_LIBRARY);
+        }
+    }
+
+    fn start_library_write(&mut self, write: LibraryWrite) {
+        if self.library_writing {
+            self.library_refusal(LIBRARY_BUSY);
+            return;
+        }
+        let Some(proxy) = self.proxy.clone() else {
+            // The inline harness has no event loop. It takes one nonblocking attempt.
+            self.library_written(write());
+            return;
+        };
+        self.library_writing = true;
+        if let Err(why) = spawn_library_work(move || {
+            let result = retry_busy(write, |e| matches!(e, WriteError::Busy));
+            proxy.send_event(Wake::LibraryWritten(result));
+        }) {
+            self.library_written(Err(WriteError::Refused(format!(
+                "The library write could not start: {why}"
+            ))));
+        }
+    }
+
+    pub(super) fn library_written(&mut self, result: Result<Written, WriteError>) {
+        self.library_writing = false;
+        match result {
+            Ok(Written::Unchanged) => {}
+            Ok(Written::Sort(order)) => self.ui.notes.show_written_sort(order),
+            Ok(Written::Reload) => self.ui.notes.load(),
+            Ok(Written::Added { file, title }) => {
+                self.ui.notes.load();
+                let group = self.ui.notes.added_group(&file);
                 self.ws.set_library_ok();
                 self.ws.set_status_action(
                     &crate::notes::added(&title, &group),
-                    NoteAction::Open(p.file),
+                    NoteAction::Open(file),
                 );
             }
-            Err(why) => self.ws.set_status(&why),
+            Ok(Written::DestinationOnly(why)) => {
+                self.ui.notes.load();
+                self.library_refusal(&why);
+            }
+            Err(why) => self.library_refusal(why.message()),
         }
+        self.redraw();
     }
 
     /// The menu of groups, under the pointer.

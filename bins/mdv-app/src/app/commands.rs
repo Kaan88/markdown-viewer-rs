@@ -1260,6 +1260,7 @@ impl App {
             }
             Wake::LibraryLogged(dir) => self.ui.notes.logged_open(&dir),
             Wake::LibraryLog(why) => self.library_refusal(&why),
+            Wake::LibraryWritten(result) => self.library_written(result),
             Wake::Note(event) => match event {
                 crate::workspace::NoteEvent::Opened(path) => self.note_opened(&path),
                 crate::workspace::NoteEvent::Saved(path) => self.ui.notes.saved(&path),

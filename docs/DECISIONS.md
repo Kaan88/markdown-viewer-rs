@@ -175,3 +175,18 @@ a `Wake`.
 `InvalidData` arm goes and the generic framing stays).
 **From.** The brief of 2026-12-12, item 3; the toolkit's `docs/features/library-sort-ages-manual.md`,
 "The review's fixes" (F14, F17), and `own.rs`'s refusal text at `3e8f27b0`.
+
+## D-009 — 2026-12-14 — Coordinate the notes library with mdedit from a worker
+
+**Decision.** Order, group and open-log changes share the toolkit library lock. Run edits
+on the library worker, including retries after a busy result. The window displays only
+the committed result. Retain each open's original time. For a drag between groups, pass
+both exact UTF-8 bodies and BOM flags to one toolkit listing move and reload both groups
+if it reports a published destination.
+
+**Why.** The two apps share the same library. A drop needs both group revisions, and an
+open is still an open when the log had to wait for another writer.
+
+**Overturned by.** A different protocol for coordinating the two apps' writes.
+
+**From.** Toolkit `0cb5ec49`, `docs/features/release-library-run-writes.md`.

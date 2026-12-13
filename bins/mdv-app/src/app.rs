@@ -157,9 +157,11 @@ pub enum Wake {
     LibraryTimes,
     /// The worker saved an open in this library's log.
     LibraryLogged(PathBuf),
-    /// The library's log of opens could not be written by its worker (`record_open`):
+    /// The library's log of opens could not be written by its worker:
     /// the text says why, for the status strip.
     LibraryLog(String),
+    /// A library edit finished on its worker.
+    LibraryWritten(Result<crate::notes::Written, crate::notes::WriteError>),
     /// The workspace opened a tab of, or wrote, a file the notes library lists.
     Note(crate::workspace::NoteEvent),
     /// A file was read and parsed on its worker (`workspace/load.rs`).
@@ -255,6 +257,7 @@ struct App {
     /// The library has been looked for ([`App::library_found`]): an open before that waits
     /// in `opens_waiting` for the folder to log it in.
     library_looked: bool,
+    library_writing: bool,
     opens_waiting: Vec<(PathBuf, std::time::SystemTime)>,
     /// A file or folder dialog is open (off Windows, where it runs beside the window); a second
     /// request is ignored until its answer arrives.
@@ -477,6 +480,7 @@ impl App {
             proxy: None,
             library_settings,
             library_looked: false,
+            library_writing: false,
             opens_waiting: Vec::new(),
             #[cfg(not(windows))]
             dialog_open: false,

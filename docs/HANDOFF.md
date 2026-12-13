@@ -11,6 +11,37 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Shared library writes and picture checks at toolkit pin `0cb5ec49` (2026-12-14)
+
+The app and benchmark manifests and lockfile now use
+`0cb5ec495cde05392317420c8285d85b85bb1fc7` from toolkit PR #387. The range from `9d016e82`
+adds no deprecation affecting mdview. Theme styles remain optional. mdview uses its existing
+theme while inheriting the shared painter, picture-decoding and preview-server fixes.
+
+Library drags, sort changes and adds use the library's coordinated writers on the same
+worker path as the open log. A short busy period is retried there. The worker keeps
+the original time of an open, and the window refreshes the sort only after a successful
+write. If a cross-group drag publishes only its destination, both groups are reloaded and
+the viewer names them in the warning. A cross-group drag changes library listings. mdview
+does not move the underlying files or offer run Undo or legacy recovery.
+
+The viewer uses the toolkit renderer for local and fetched pictures and receives decoded
+pixels for zoom. It hosts the preview server through `--preview-server`. The preview
+receiver APIs `Update::apply_owned` and `wire::advertise_full_frames` are for the editor's
+client.
+
+Windows release checks passed with 564 tests and two ignored measurement tests. The
+reversion checks exercised both group locks and revisions, the destination-only
+refresh, both order writes, the add worker and retry, and the open log's lock,
+timestamp and busy message. Each of the 15 runs failed with its check disabled.
+
+The screenshot suite produced 234 PNGs on main and 240 at the new pin. The six new
+shots show the busy write, busy open log and destination-only messages in both themes.
+Of the original shots, 231 were byte-identical. The three differences were in dialog
+path labels because main was built in a scratch folder. The
+[Windows measurements](measurements/2026-12-14-release-lock-pin-against-main.md)
+record startup, memory, idle CPU and scrolling before and after the pin move.
+
 ## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, not released)
 
 The sorted list is the last comment on #25. This branch began at `origin/main` (`e340a36`)
