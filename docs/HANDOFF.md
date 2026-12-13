@@ -11,10 +11,10 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
-## Shared library writes and picture checks at toolkit pin `0cb5ec49` (2026-12-14)
+## Shared library writes and picture checks at toolkit pin `6f5532b2` (2026-12-14)
 
 The app and benchmark manifests and lockfile now use
-`0cb5ec495cde05392317420c8285d85b85bb1fc7` from toolkit PR #387. The range from `9d016e82`
+`6f5532b2e861c60eed3875d42ce890103a5607ea` from toolkit PR #387. The range from `9d016e82`
 adds no deprecation affecting mdview. Theme styles remain optional. mdview uses its existing
 theme while inheriting the shared painter, picture-decoding and preview-server fixes.
 
