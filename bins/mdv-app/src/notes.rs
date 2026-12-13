@@ -423,6 +423,7 @@ pub struct Notes {
     pub available: bool,
     /// The face shown in the Files pane.
     pub on: bool,
+    editable: bool,
     /// The library as read: the one files are added to and the groups are named by.
     library: Option<Library>,
     /// The library in the sort chosen for it ([`order::arranged`]): the one the rows and the
@@ -483,6 +484,7 @@ impl Notes {
             dir,
             available,
             on: false,
+            editable: true,
             library: None,
             arranged: None,
             order: Order::default(),
@@ -790,11 +792,17 @@ impl Notes {
     /// sort only. A section is the owner's structure and stands as written; in every other
     /// sort nothing is dragged.
     pub fn can_drag(&self, i: usize) -> bool {
-        self.order.sort == Sort::Manual
+        self.editable
+            && self.order.sort == Sort::Manual
             && matches!(
                 self.rows.get(i).map(|r| &r.kind),
                 Some(Kind::Note { .. } | Kind::Group)
             )
+    }
+
+    pub fn disable_edits(&mut self) {
+        self.editable = false;
+        self.pending = None;
     }
 
     /// What a press on row `i` holds, when it can be dragged.
@@ -1035,8 +1043,8 @@ impl Notes {
     }
 
     /// Everything the Files region's pixels depend on here.
-    pub fn sig(&self) -> (bool, bool, u64) {
-        (self.on, self.available, self.stamp)
+    pub fn sig(&self) -> (bool, bool, bool, u64) {
+        (self.on, self.available, self.editable, self.stamp)
     }
 }
 
@@ -1132,7 +1140,7 @@ pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Re
     let pal = *c.pal;
     draw_head_row(c, ui, r, "NOTES");
     // The sort button, left of Refresh, while the library folder is there to be sorted.
-    if ui.notes.on && ui.notes.available {
+    if ui.notes.on && ui.notes.available && ui.notes.editable {
         let b = Rect::new(r.right() - 2.0 * HEAD_ACTION, r.y + 6.0, 28.0, 28.0);
         if let Some(fill) = c.fill_for(Hit::NotesSort, false, false) {
             c.p.rbox(b, 5.0, fill);

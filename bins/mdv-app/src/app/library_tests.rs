@@ -1100,6 +1100,149 @@ fn closing_shows_a_library_refusal_or_partial_result_before_exiting() {
 }
 
 #[test]
+fn closing_drains_queued_opens_and_refuses_later_ones() {
+    let (_, lib) = drag_library("close-open-log");
+    let late = lib.join("m/Late.md");
+    std::fs::write(&late, "# Late\n").unwrap();
+    let group = lib.join("zzz.md");
+    let body = std::fs::read_to_string(&group).unwrap();
+    std::fs::write(&group, format!("{body}- [Late](m/Late.md)\n")).unwrap();
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    let (entered, started) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let _ = super::library::PAUSE_NEXT_OPEN_LOG.with(|gate| gate.replace(Some((entered, paused))));
+    assert!(
+        a.ui.notes.library().is_none(),
+        "the Notes pane has never read the library"
+    );
+    a.note_opened(&lib.join("a/Alpha.md"));
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    a.note_opened(&lib.join("a/Beta.md"));
+    a.note_opened(&lib.join("m/Mu.md"));
+    a.command(CommandId::Exit);
+    assert!(a.exit);
+    assert!(!a.ready_to_exit(Instant::now()));
+    a.note_opened(&late);
+    assert!(
+        a.open_log.is_none(),
+        "an open after close started another worker"
+    );
+    resume.send(()).unwrap();
+    for _ in 0..3 {
+        let wake = receive_wake(&rx);
+        assert!(matches!(wake, Wake::LibraryLogged(_)));
+        a.woken(wake);
+        assert!(!a.ready_to_exit(Instant::now()));
+    }
+    let drained = receive_wake(&rx);
+    assert!(matches!(drained, Wake::LibraryLogDrained));
+    a.woken(drained);
+    assert!(a.ready_to_exit(Instant::now()));
+    let log = std::fs::read_to_string(lib.join("opened.ini")).unwrap();
+    for note in ["a/Alpha.md", "a/Beta.md", "m/Mu.md"] {
+        assert!(log.contains(note), "{log}");
+    }
+    assert!(!log.contains("Late.md"), "{log}");
+}
+
+#[test]
+fn closing_drains_opens_accepted_before_the_library_was_found() {
+    let (_, lib, _) = library("close-during-library-look", 1);
+    let mut a = app(&[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    a.note_opened(&lib.join("Personal/Budget.md"));
+    a.command(CommandId::Exit);
+    assert!(!a.ready_to_exit(Instant::now()));
+    a.woken(Wake::Library(crate::notes::find_library_in(Some(lib))));
+    assert!(!a.ws.library_offered());
+    assert!(!a.ready_to_exit(Instant::now()));
+    let logged = receive_wake(&rx);
+    assert!(matches!(logged, Wake::LibraryLogged(_)));
+    a.woken(logged);
+    let drained = receive_wake(&rx);
+    assert!(matches!(drained, Wake::LibraryLogDrained));
+    a.woken(drained);
+    assert!(a.ready_to_exit(Instant::now()));
+}
+
+#[test]
+fn closing_displays_an_open_log_refusal_before_exiting() {
+    let (_, lib, _) = library("close-open-refusal", 1);
+    std::fs::write(lib.join("opened.ini"), "# Another app's file\n").unwrap();
+    let mut a = app_with(&lib, &[]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.proxy = Some(LoopProxy::Test(tx));
+    a.note_opened(&lib.join("Personal/Budget.md"));
+    a.command(CommandId::Exit);
+    let refused = receive_wake(&rx);
+    assert!(matches!(refused, Wake::LibraryLog(_)));
+    a.woken(refused);
+    let until = a.ws.status_expires().unwrap();
+    assert!(a.timers(until).is_none_or(|next| next > until));
+    assert!(
+        !a.ready_to_exit(until),
+        "the worker has yet to acknowledge the drain"
+    );
+    let drained = receive_wake(&rx);
+    assert!(matches!(drained, Wake::LibraryLogDrained));
+    a.woken(drained);
+    assert!(status(&a).contains("The open was not logged"));
+    assert!(!a.ready_to_exit(until - Duration::from_millis(1)));
+    assert!(a.ready_to_exit(until));
+}
+
+#[test]
+fn closing_dismisses_and_disables_add_confirmation() {
+    let (_, lib, outside) = library("close-add-confirmation", 1);
+    let mut a = app_with(&lib, &[outside.to_str().unwrap()]);
+    a.command(CommandId::LibraryAdd);
+    assert_eq!(
+        a.ui.dialog.as_ref().map(|d| d.kind),
+        Some(DialogKind::AddToLibrary)
+    );
+    let confirmation = a.ui.notes.pending.as_ref().unwrap().clone();
+    a.library_writing = true;
+    a.command(CommandId::Exit);
+    assert!(a.ui.dialog.is_none());
+    assert!(a.ui.notes.pending.is_none());
+    assert!(!a.ws.library_offered());
+    a.woken(Wake::LibraryWritten(Err(crate::notes::WriteError::Busy)));
+    a.command(CommandId::LibraryAdd);
+    assert!(a.ui.dialog.is_none());
+    assert!(a.ui.notes.pending.is_none());
+    // Even a stale confirmation routed after close must not consume the request.
+    a.ui.notes.pending = Some(confirmation);
+    a.library_write();
+    assert!(a.ui.notes.pending.is_some());
+    assert!(
+        !std::fs::read_to_string(lib.join("Personal.md"))
+            .unwrap()
+            .contains("Outside")
+    );
+}
+
+#[test]
+fn closing_cancels_a_held_library_drag_and_disables_sort_and_drag() {
+    let (_, lib) = drag_library("close-during-drag");
+    let mut a = app_with(&lib, &[]);
+    click(&mut a, Hit::PaneFace(1));
+    let beta = row_of(&a, "Beta note");
+    let row = a.hit_rect(Hit::NotesRow(beta)).unwrap();
+    a.pointer_moved(row.cx(), row.cy());
+    a.left_press();
+    assert!(a.ui.notes_drag.is_pressed());
+    a.library_writing = true;
+    a.command(CommandId::Exit);
+    assert!(!a.ui.notes_drag.is_pressed());
+    a.compose();
+    assert!(a.hit_rect(Hit::NotesSort).is_none());
+    assert!(!a.ui.notes.can_drag(beta));
+}
+
+#[test]
 fn choosing_the_displayed_sort_while_a_change_is_pending_warns() {
     use mdshared_app::library::order::Sort;
     let (_, lib) = drag_library("pending-sort");

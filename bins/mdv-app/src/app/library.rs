@@ -31,6 +31,11 @@ pub(super) struct OpenLog {
     pause: Option<OpenLogPause>,
 }
 
+pub(super) enum OpenLogWork {
+    Open(OpenLog),
+    Drain(LoopProxy),
+}
+
 impl OpenLog {
     fn write(self, io: &LibraryIo) -> Option<Wake> {
         #[cfg(test)]
@@ -113,11 +118,15 @@ impl App {
             eprintln!("mdview: notes library looked for at {ms:.1} ms: {found:?}");
         }
         self.ui.notes.found(found);
-        self.ws.set_library_offered(self.ui.notes.available);
+        self.ws
+            .set_library_offered(self.ui.notes.available && !self.exit);
         // The opens that came before the answer (the files of the launch) are logged now.
         self.library_looked = true;
         for (path, when) in std::mem::take(&mut self.opens_waiting) {
             self.log_open(&path, when);
+        }
+        if self.exit {
+            self.drain_open_log();
         }
         if self.args.notes_face {
             self.ui.notes.show(true);
@@ -169,7 +178,9 @@ impl App {
     /// in this window yet is read on the worker, for its listing alone. An open that comes
     /// before the library has been looked for (a file of the launch) waits for the answer.
     pub(super) fn note_opened(&mut self, path: &Path) {
-        self.log_open(path, SystemTime::now());
+        if !self.exit {
+            self.log_open(path, SystemTime::now());
+        }
     }
 
     fn log_open(&mut self, path: &Path, now: SystemTime) {
@@ -209,13 +220,14 @@ impl App {
     /// A single worker drains opens in order. Waiting for work or for a local library edit
     /// uses none of an open's attempts to acquire the cross-process lock.
     fn queue_open_log(&mut self, open: OpenLog) -> io::Result<()> {
-        let open = if let Some(queue) = &self.open_log {
-            match queue.send(open) {
+        let work = OpenLogWork::Open(open);
+        let work = if let Some(queue) = &self.open_log {
+            match queue.send(work) {
                 Ok(()) => return Ok(()),
                 Err(stopped) => stopped.0,
             }
         } else {
-            open
+            work
         };
         self.open_log = None;
         #[cfg(test)]
@@ -225,17 +237,66 @@ impl App {
         let io = self.library_io();
         let (queue, pending) = mpsc::channel();
         spawn_library_work(move || {
-            for mut open in std::iter::once(open).chain(pending) {
-                let proxy = open.proxy.take();
-                if let Some(wake) = open.write(&io)
-                    && let Some(proxy) = proxy
-                {
-                    proxy.send_event(wake);
+            for work in std::iter::once(work).chain(pending) {
+                match work {
+                    OpenLogWork::Open(mut open) => {
+                        let proxy = open.proxy.take();
+                        if let Some(wake) = open.write(&io)
+                            && let Some(proxy) = proxy
+                        {
+                            proxy.send_event(wake);
+                        }
+                    }
+                    OpenLogWork::Drain(proxy) => {
+                        proxy.send_event(Wake::LibraryLogDrained);
+                        break;
+                    }
                 }
             }
         })?;
         self.open_log = Some(queue);
         Ok(())
+    }
+
+    /// Stop accepting writes now and let the worker finish the history already in its queue.
+    /// If the library lookup is still pending, its answer will queue the accepted startup opens
+    /// before asking the worker to drain.
+    pub(super) fn request_exit(&mut self) {
+        if self.exit {
+            return;
+        }
+        self.exit = true;
+        self.disable_library_edits();
+        if self.opens_waiting.is_empty() {
+            self.drain_open_log();
+        }
+    }
+
+    fn drain_open_log(&mut self) {
+        if let Some(queue) = self.open_log.take()
+            && let Some(proxy) = self.proxy.clone()
+        {
+            self.open_log_draining = queue.send(OpenLogWork::Drain(proxy)).is_ok();
+        }
+    }
+
+    fn disable_library_edits(&mut self) {
+        self.ui.notes.disable_edits();
+        self.ui.notes_drag.cancel();
+        self.ws.set_library_offered(false);
+        self.ui.popup = None;
+        if self.ui.palette.is_some() {
+            self.close_palette();
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::AddToLibrary)
+        {
+            self.close_dialog();
+        }
+        self.redraw();
     }
 
     /// Put each refusal in the toast stack as it arrives. More than one can arrive
@@ -248,6 +309,9 @@ impl App {
             // Each refusal describes a separate attempted write, even if the text matches.
             self.toasts.push(Note::of(&line), Some(until));
             self.toast_seen = Some(line);
+            if self.exit {
+                self.library_exit_notice_until = Some(until);
+            }
         }
         self.redraw();
     }
@@ -256,6 +320,9 @@ impl App {
     /// the library is in (`Sort::ALL` by its label; the words are the toolkit's, and mdview's
     /// only language is English).
     pub(super) fn notes_sort_menu(&mut self) {
+        if self.exit {
+            return;
+        }
         let Some(b) = self.hit_rect(Hit::NotesSort) else {
             return;
         };
@@ -272,6 +339,9 @@ impl App {
     /// A sort was picked: it is kept in the library's `library.ini` and the rows are built
     /// again in it.
     pub(super) fn notes_choose_sort(&mut self, sort: Sort) {
+        if self.exit {
+            return;
+        }
         if self.library_writing {
             self.library_refusal(LIBRARY_BUSY);
         } else if let Some(write) = self.ui.notes.sort_write(sort) {
@@ -288,6 +358,9 @@ impl App {
         held: crate::notes::Held,
         place: mdshared_ui::dnd::Place,
     ) {
+        if self.exit {
+            return;
+        }
         if let Some(write) = self.ui.notes.drop_write(&held, place.index()) {
             self.start_library_write(write);
         }
@@ -295,6 +368,9 @@ impl App {
 
     /// "Add this file to the notes library…" for the tab at `index`.
     pub(super) fn library_add(&mut self, index: usize) {
+        if self.exit {
+            return;
+        }
         let Some(tab) = self.ws.tab(index) else {
             return;
         };
@@ -342,6 +418,9 @@ impl App {
 
     /// A group was picked in the menu of groups.
     pub(super) fn library_put_in(&mut self, i: usize) {
+        if self.exit {
+            return;
+        }
         let Some(p) = self.ui.notes.pending.take() else {
             return;
         };
@@ -368,6 +447,9 @@ impl App {
 
     /// Writes the file that waited for the answer.
     pub(super) fn library_write(&mut self) {
+        if self.exit {
+            return;
+        }
         let Some(p) = self.ui.notes.pending.take() else {
             return;
         };
@@ -426,18 +508,11 @@ impl App {
             }
             Ok(Written::DestinationOnly(why)) => {
                 self.ui.notes.load();
-                self.library_write_refusal(&why);
+                self.library_refusal(&why);
             }
-            Err(why) => self.library_write_refusal(why.message()),
+            Err(why) => self.library_refusal(why.message()),
         }
         self.redraw();
-    }
-
-    fn library_write_refusal(&mut self, why: &str) {
-        self.library_refusal(why);
-        if self.exit {
-            self.library_exit_notice_until = self.ws.status_expires();
-        }
     }
 
     /// The menu of groups, under the pointer.

@@ -19,16 +19,18 @@ adds no deprecation affecting mdview. Theme styles remain optional. mdview uses 
 theme while inheriting the shared painter, picture-decoding and preview-server fixes.
 
 Library drags, sort changes and adds use the library's coordinated writers on a worker.
-Closing waits for an accepted edit and gives any refusal or partial result its usual time
-on screen before exiting. Choosing a sort while a write is pending shows the busy warning,
-even if that sort is still selected. Opens queue on one worker, keep their original times,
-and get a retry budget when they reach the shared lock. The window refreshes the sort after
-a successful write. If a cross-group drag publishes only its destination, both groups are
-reloaded and the warning names them. mdview's drags edit listings only.
+Closing disables library edits and dismisses any open add confirmation. The window keeps
+processing events until accepted edits finish and the history worker has drained the
+opens it accepted. A refusal or partial result keeps its usual time on screen before
+exit. Choosing a sort while a write is pending shows the busy warning, even if that
+sort is still selected. Opens queue on one worker, keep their original times, and get
+a retry budget when they reach the shared lock. The window refreshes the sort after a
+successful write. If a cross-group drag publishes only its destination, both groups
+are reloaded and the warning names them. mdview's drags edit listings only.
 
 ### Known issues
 
-- An add can overwrite a concurrent mdedit document save of the same group at the exact instant both apps write. The add holds the library lock and the document save holds the file lock.
+- An add can overwrite a concurrent mdedit document save of the same group if the save lands during the add's staging flush. The add holds the library lock and the document save holds the file lock, so the two renames can happen at different times.
 - On a slow disk, a sync client's newer group file can arrive during a same-group drag's staging flush and be overwritten. mdview checks the group before the flush. Main performed no revision check during that interval.
 - If mdview stops between the two writes of a cross-group drag, the note can appear in both groups. Its file stays in place.
 - A timed-out add, drag or sort shows a generic busy warning asking the reader to try again.
@@ -56,6 +58,13 @@ two ignored measurement tests. All six isolated reversions failed their regressi
 checks. All 240 screenshots matched the first round byte-for-byte. The
 [round-two measurements](measurements/2026-12-14-release-lock-pin-round-2.md)
 exercise logging a listed note at startup and leaving its worker idle.
+
+Round three added the close drain and the read-only Notes pane during shutdown. The
+Windows suite passed with 574 tests and two ignored measurement tests. Ten isolated
+reversions failed their regression checks. All 240 existing screenshots matched
+round two, and the two closing-pane screenshots cover light and dark. The
+[round-three measurements](measurements/2026-12-14-release-lock-pin-round-3.md)
+cover startup and idle with a listed note.
 
 ## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, not released)
 

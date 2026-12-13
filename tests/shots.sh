@@ -434,6 +434,8 @@ sorted_settings="$(notes_settings s-sorted "$sorted")"
 for theme in light dark; do
     # The face, with a note of the library open (its row selected); a group folded is in the unit test.
     MDEDIT_SETTINGS="$full" shot "notes-pane-$theme" --"$theme" --files --notes "$nl/full/Personal/Budget.md"
+    MDEDIT_SETTINGS="$full" shot "notes-closing-$theme" --"$theme" --files --notes --notes-closing \
+        --toast-kind warn --toast "The notes library is busy. Try again in a moment." "$nl/full/Personal/Budget.md"
     MDEDIT_SETTINGS="$full" shot "notes-pane-min-$theme" --"$theme" --size 520x360 --files --notes "$nl/full/Personal/Budget.md"
     # The Files face beside it, with the two switches in its head.
     MDEDIT_SETTINGS="$full" shot "notes-switch-files-$theme" --"$theme" --files --folder "$fx" "$fx/showcase.md"
