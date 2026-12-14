@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "mdv-bench"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "mdshared-app",
  "mdshared-md-core",
@@ -1731,7 +1731,7 @@ dependencies = [
 
 [[package]]
 name = "mdview"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "bytemuck",
  "mdshared-app",
