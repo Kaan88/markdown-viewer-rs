@@ -11,6 +11,24 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Release 1.4.0 (2026-12-14, released)
+
+mdview 1.4.0 was released as [v1.4.0](https://github.com/Kaan88/markdown-viewer-rs/releases/tag/v1.4.0)
+at `6666045`, with toolkit `6f5532b2` (markdown-shared-rs #387), alongside mdedit 1.8.0.
+The [release run 49202088694](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49202088694)
+was green in meta, Windows, Linux, both macOS architectures and publish. The
+[main CI run 49191349403](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49191349403)
+for `6666045` and `mac-look` were green. See [release notes](release-notes/1.4.0.md).
+
+The live release is neither a draft nor a pre-release and has 15 assets, as did 1.3.0.
+The latest-download `mdview-update.txt`, `mdview-update-macos.txt` and `hub.txt` name 1.4.0
+and contain the note line; the notes file named by `hub.txt` exists. All eight files named by
+the manifests downloaded with matching SHA-256 hashes. The published `mdview.exe --check-update`
+said "nothing newer"; the 1.3.0 executable said "mdview 1.4.0 is available".
+
+Not verified: the Windows installer, an installed copy updating itself, Mac and Linux files on
+a desktop, both apps contending in real windows, and first frame on a quiet machine.
+
 ## Shared library writes and picture checks at toolkit pin `6f5532b2` (2026-12-14)
 
 The app and benchmark manifests and lockfile now use
@@ -66,12 +84,12 @@ round two, and the two closing-pane screenshots cover light and dark. The
 [round-three measurements](measurements/2026-12-14-release-lock-pin-round-3.md)
 cover startup and idle with a listed note.
 
-## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, not released)
+## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, released in 1.4.0)
 
 The sorted list is the last comment on #25. This branch began at `origin/main` (`e340a36`)
 and fixes mdview's items; the toolkit's (its unbounded `put_note` and `own::read`,
 `Order::write` over a newer file, floated pictures sharing a link) came with the pin, below.
-The version is still 1.3.0: the release commit bumps it.
+The release commit bumped the version to 1.4.0.
 
 - **The pin moved** from `2344308d` to `9d016e82ca1371ff24ac3bd4a5b3b6d0fa561109` (the
   toolkit's main, #382 over #380) in the eight keys of `bins/mdv-app/Cargo.toml` and the
@@ -87,8 +105,7 @@ The version is still 1.3.0: the release commit bumps it.
   `choose_sort` and `move_group` write with `Order::write_merged(dir, &self.order)`,
   `self.order` being the order last read or written, and `choose_sort` keeps what was
   written. `library_text` reads through `library::read_text_bounded`; mdview's own
-  `read_bounded` is gone. After merging, the toolkit's `docs/CATALOGUE.md` sibling table
-  wants a pull request naming mdview at `9d016e82` (CLAUDE.md, step 5): not sent.
+  `read_bounded` is gone. This intermediate pin was superseded by `6f5532b2` for the release.
 
 - **A library move never writes over a save** (High 1). `library_text` returns the file's
   `FileStamp` with its text, and `write_library_text` checks it again just before
@@ -144,7 +161,7 @@ The version is still 1.3.0: the release commit bumps it.
 
 ---
 
-## The pin `2344308d`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, not released)
+## The pin `2344308d`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, released by 1.4.0)
 
 This branch enables the toolkit's list-picture cap (#366) and adopts the library writer
 fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
@@ -255,7 +272,7 @@ fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
 
 ---
 
-## The library sorts, ages, last opened, and a manual order (2026-12-12, branch `feat/p3-library`, not released)
+## The library sorts, ages, last opened, and a manual order (2026-12-12, branch `feat/p3-library`, released by 1.4.0)
 
 Phase 3, items 2 to 4 of the 2026-12 work plan, mdview's half (mdedit built the same beside it;
 the toolkit's model is `2fe67cb`, #363). The pin moves to `2fe67cb` first; then the pieces, one
@@ -338,7 +355,7 @@ commit each. See the current handoff above for the later changes to refused sort
 
 ---
 
-## A file is read and parsed off the interface thread (2026-12-11, branch `feat/background-load`, not released)
+## A file is read and parsed off the interface thread (2026-12-11, branch `feat/background-load`, released by 1.4.0)
 
 Audit P-01, phase 3 item 6 of mdedit's `docs/work-plan-2026-12.md`. `Workspace::load` read and
 parsed on the interface thread, and `read_stable` can sleep between retries while a file changes,
@@ -403,7 +420,7 @@ so a large file, a slow disk or a save in progress held the window still. The co
 - **Not verified**: by hand in a real window with a slow file (a network drive, a file being
   written); Linux and macOS (CI only).
 
-## Toolkit pin ce0a195 and the toolkit's pieces (2026-12-11, branch `feat/toolkit-pieces`, not released)
+## Toolkit pin ce0a195 and the toolkit's pieces (2026-12-11, branch `feat/toolkit-pieces`, released by 1.4.0)
 
 Phase 1 of mdedit's `docs/work-plan-2026-12.md`, mdview's half: the pin moves on, then the pieces
 `docs/toolkit-suggestions-2026-12.md` lists for 2026-12-11 are taken, one commit each.
@@ -609,7 +626,7 @@ built here).
   bar's stage. The three refusals fail without `updater::refusal` (checked). Not faked: a real
   lock held by another process or a replaced executable (the toolkit's own tests run those).
 
-## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, not released)
+## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, released by 1.4.0)
 
 The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the
 toolkit's `main` on 2026-12-11 (merge of #357; 929 commits, toolkit PRs #118 to #357), in every
@@ -686,20 +703,18 @@ are listed in `docs/toolkit-suggestions-2026-12.md` (its 2026-12-11 section) and
 - Not verified: a real window by hand; Linux and macOS (CI only); the real updater swaps on any
   system; whether `updater::tests::a_cargo_build_does_not_update_itself` now passes on cargo 1.100
   (the toolkit's `cargo_built` knows 1.100's `build/<package>/<hash>/out` layout; not tried).
-  After merging: the toolkit's `docs/CATALOGUE.md` names mdview at `7613c96`; a pull request
-  there moves it (CLAUDE.md, "Move the pin on purpose", step 5).
+  At the time, the toolkit's `docs/CATALOGUE.md` named mdview at `7613c96`.
 
-## Release 1.3.0 (2026-11-30, being prepared, not released)
+## Release 1.3.0 (2026-11-30, released)
 
 On the owner's word (2026-11-30): "make a new release with directwrite and everything else".
 Branch `release/1.3.0`: the version moves to 1.3.0 (`Cargo.toml`, `Cargo.lock`, the PKGBUILD and
 the Inno Setup script) over `main` at `10f0fbc`, which holds the toolkit pin `7613c96` (#12,
 DirectWrite on Windows) and the setting "Load local network images" (#13, #14), both below. See
 [the 1.3.0 release notes](release-notes/1.3.0.md) and
-`docs/measurements/2026-11-30-1.3.0-against-1.2.2.md`. Released is still 1.2.2: no tag is pushed
-until the owner says so, after `ci` is green on `main` with this merged.
+`docs/measurements/2026-11-30-1.3.0-against-1.2.2.md`. It was subsequently released.
 
-## Images from this PC or the local network: a setting (2026-11-30, #13, label in #14, not released)
+## Images from this PC or the local network: a setting (2026-11-30, #13, label in #14, released in 1.3.0)
 
 **Decision (the owner, through the apps session, 2026-11-30): "Allow, behind a setting."** The
 toolkit's R3 rule in `mdshared-fetch` (`7d429d1`, in the pin `7613c96`) refuses a document's image
@@ -717,7 +732,7 @@ is the one setter; the workspace's tests no longer switch the rule off for every
 remote-bar test turns the setting on, and `a_loopback_image_waits_for_the_setting_and_for_the_documents_permission`
 shows the 127.0.0.1 image refused with it off and loaded with it on.
 
-## Toolkit pin 7613c96 (2026-11-30, branch `deps/toolkit-7613c96`, not released)
+## Toolkit pin 7613c96 (2026-11-30, branch `deps/toolkit-7613c96`, released by 1.4.0)
 
 The pin moves from `84c0fc8` to `7613c96`, the toolkit's main after TS6 (#119), R3 (#115, #114),
 the text area (#111), background windows (#112) and the popup pointer (#125). Done at the
@@ -755,7 +770,7 @@ that section above and "Known gaps" below.
 ## Release 1.2.2 (2026-11-28, released)
 
 mdview 1.2.2 is released: tag `v1.2.2` at `cf22524`, `ci` green on that commit, the release
-workflow passed, and it is the latest release on GitHub; released with mdedit 1.6.2 on the
+workflow passed; released with mdedit 1.6.2 on the
 owner's word ("make a release"). Measured against 1.2.1 on the published zips: no change
 (`docs/measurements/2026-11-28-1.2.2-against-1.2.1.md`).
 
@@ -3280,7 +3295,7 @@ and the showcase's two decodes separately.
   build directory, not in `target\`, so `target\release\mdview.exe` started with a session
   acts as an installed copy (launch cleanup in `target\release`, an update check, an Update
   that would replace it). Start development builds with `--no-session`. A toolkit fix is being
-  made; until it is pinned, this stays. `a_cargo_build_does_not_update_itself` passes on 1.99.1
+  made at the time; this gap was recorded at that pin. `a_cargo_build_does_not_update_itself` passes on 1.99.1
   (its binary runs from the build directory, which has the tag); on 1.100 it was not tried at
   this pin (it failed at `7613c96`, when the rule was the folder's name).
 
