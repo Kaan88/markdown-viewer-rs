@@ -113,6 +113,8 @@ pub struct Args {
     pub zoom_picture: Option<usize>,
     /// `--menu-at <ms>`: with `--menu`, the menu as it is this long into its fade-in, for a shot.
     pub menu_at: Option<u64>,
+    /// `--menu-contrast`: draw the shot's menu as under the system's contrast theme.
+    pub menu_contrast: bool,
     /// `--turn <name>`: with `--files`, opens (or closes) the folder of that name at the top of
     /// the Files tree, for a shot; with `--motion-at`, as its chevron turns.
     pub turn: Option<String>,
@@ -345,6 +347,7 @@ impl Args {
                 "--copied" => out.copied = true,
                 "--hover-close" => out.hover_close = true,
                 "--menu-at" => out.menu_at = value(&a).and_then(|v| v.parse().ok()),
+                "--menu-contrast" => out.menu_contrast = true,
                 "--turn" => out.turn = value(&a),
                 "--toast" => out.toasts.extend(value(&a)),
                 "--toast-kind" => out.toast_kind = value(&a),

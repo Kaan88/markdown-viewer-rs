@@ -78,8 +78,15 @@ shot empty-dark --dark
 # Every menu, in both themes where it matters; `cascade` is Open recent beside the main menu.
 shot menu-main-light --light --menu main "$fx/showcase.md"
 shot menu-main-dark --dark --menu main "$fx/showcase.md"
+shot menu-main-contrast-light --light --menu main --menu-contrast "$fx/showcase.md"
+shot menu-main-contrast-dark --dark --menu main --menu-contrast "$fx/showcase.md"
+shot menu-main-unjoined-light --light --size 1000x320 --menu main "$fx/showcase.md"
+shot menu-main-unjoined-dark --dark --size 1000x320 --menu main "$fx/showcase.md"
 shot menu-main-keys --light --menu main-keys "$fx/showcase.md"
 shot menu-recent --light --menu recent "$fx/showcase.md" "$fx/tables.md" "$fx/math.md"
+shot menu-recent-dark --dark --menu recent "$fx/showcase.md" "$fx/tables.md" "$fx/math.md"
+shot menu-recent-contrast-light --light --menu recent --menu-contrast "$fx/showcase.md" "$fx/tables.md"
+shot menu-recent-contrast-dark --dark --menu recent --menu-contrast "$fx/showcase.md" "$fx/tables.md"
 shot menu-cascade-light --light --menu cascade "$fx/showcase.md" "$fx/tables.md"
 shot menu-cascade-dark --dark --menu cascade "$fx/showcase.md" "$fx/tables.md"
 shot menu-tab --dark --menu tab "$fx/showcase.md" "$fx/tables.md"
@@ -90,8 +97,7 @@ shot menu-find --light --find the --menu find "$fx/showcase.md"
 # under it blurred and tinted, in both themes.
 shot menu-frosted-light --light --size 1000x700 --menu page "$fx/everything.md"
 shot menu-frosted-dark --dark --size 1000x700 --menu page "$fx/everything.md"
-# The main menu 21 ms into its fade-in, about half there and 3 px above its place (the only
-# shots that move: --menu-at runs the motion on a clock set by hand).
+# The joined main menu 21 ms into its fade-in. The tab and menu fade in place together.
 shot menu-main-fading-light --light --menu main --menu-at 21 "$fx/showcase.md"
 shot menu-main-fading-dark --dark --menu main --menu-at 21 "$fx/showcase.md"
 
@@ -461,6 +467,7 @@ for theme in light dark; do
     MDEDIT_SETTINGS="$full" shot "palette-notes-$theme" --"$theme" --palette "" "$fx/showcase.md"
     # The sorts, from the head's button, with "Last changed" ticked (library.ini above).
     MDEDIT_SETTINGS="$sorted_settings" shot "menu-notes-sort-$theme" --"$theme" --files --notes --menu notes-sort "$sorted/Personal/Budget.md"
+    MDEDIT_SETTINGS="$sorted_settings" shot "menu-notes-sort-contrast-$theme" --"$theme" --files --notes --menu notes-sort --menu-contrast "$sorted/Personal/Budget.md"
     # The pane in the sort the library was left in: the age at a note row's right end, greyed.
     MDEDIT_SETTINGS="$sorted_settings" shot "notes-pane-sorted-changed-$theme" --"$theme" --files --notes "$sorted/Personal/Budget.md"
     # A note held between the pane's rows in the Manual sort: the drop line where it would land,

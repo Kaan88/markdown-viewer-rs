@@ -145,12 +145,17 @@ fn a_menu_over_the_chrome_is_opaque_and_its_shadow_is_not() {
         .expect("the menu is open")
         .root()
         .rect();
+    let button = app.hit_rect(Hit::Bar(BarItem::More)).unwrap();
+    let tab = Rect::new(button.x, button.y, button.w, menu.y - button.y);
+    // The tab's sides curve into the menu's top line.
+    let f = mdshared_ui::menu::FILLET;
+    let join = Rect::new(tab.x - f, menu.y - f, tab.w + 2.0 * f, f);
     let scale = app.scale;
     let (stray, opaque_chrome, other) = census(&app);
     assert_eq!((stray, other), (0, 0));
     assert!(opaque_chrome > 0, "the menu covers part of the chrome");
-    // Every opaque chrome pixel is the menu's, and the middle of the menu is opaque wherever
-    // it lies over the chrome.
+    // Every opaque chrome pixel belongs to the menu, its tab or the curve between them. The
+    // middle of both surfaces is opaque wherever it lies over the chrome.
     let (w, h) = (app.screen.width as usize, app.screen.height as usize);
     let mut inside_marked = 0;
     for y in 0..h {
@@ -160,8 +165,11 @@ fn a_menu_over_the_chrome_is_opaque_and_its_shadow_is_not() {
             }
             let (lx, ly) = ((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
             if alpha(&app, x, y) == 255 {
-                assert!(menu.contains(lx, ly), "opaque chrome at {x},{y}");
-            } else if menu.inset(6.0).contains(lx, ly) {
+                assert!(
+                    menu.contains(lx, ly) || tab.contains(lx, ly) || join.contains(lx, ly),
+                    "opaque chrome at {x},{y}"
+                );
+            } else if menu.inset(6.0).contains(lx, ly) || tab.inset(8.0).contains(lx, ly) {
                 inside_marked += 1;
             }
         }
@@ -175,6 +183,16 @@ fn a_menu_over_the_chrome_is_opaque_and_its_shadow_is_not() {
     if in_chrome(&app, sx, sy) {
         assert_eq!(alpha(&app, sx, sy), MARK);
     }
+    let (sx, sy) = (
+        ((tab.x - 3.0) * scale) as usize,
+        (tab.cy() * scale) as usize,
+    );
+    assert!(in_chrome(&app, sx, sy));
+    assert_eq!(
+        alpha(&app, sx, sy),
+        MARK,
+        "the tab's shadow keeps the mark too"
+    );
     // Closed again: the chrome under it is marked again.
     app.ui.popup = None;
     app.compose();

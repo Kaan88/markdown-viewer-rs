@@ -2,7 +2,7 @@
 //! is over, what is being dragged, which popup or dialog is open, the panes and the find box.
 //! Drawing code reads it; the event loop in `app.rs` changes it.
 
-use crate::gfx::{Painter, Rect};
+use crate::gfx::{Face, Painter, Rect};
 use crate::keys::{KeyName, Mods};
 use crate::menu::Menu;
 use crate::textfield::TextField;
@@ -254,6 +254,61 @@ pub enum PopupKind {
     NotesSort,
 }
 
+/// Space between a button and its menu. The joined tab extends through it, so the menu keeps
+/// the same placement and the button keeps the same hit box.
+pub const MENU_GAP: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+pub struct MenuTab {
+    pub hit: Hit,
+    pub button: Rect,
+    pub glyph: &'static str,
+    pub icon_size: f32,
+    pub label: Option<&'static str>,
+}
+
+impl MenuTab {
+    fn rect(self) -> Rect {
+        Rect::new(
+            self.button.x,
+            self.button.y,
+            self.button.w,
+            self.button.h + MENU_GAP,
+        )
+    }
+
+    fn draw_face(self, p: &mut Painter, pal: &Palette) {
+        let b = self.button;
+        let gx = if self.label.is_some() {
+            b.x + 18.0
+        } else {
+            b.cx()
+        };
+        p.icon(self.glyph, self.icon_size, gx, b.cy(), pal.text);
+        if let Some(text) = self.label {
+            p.text(
+                Face::Ui,
+                13.0,
+                b.x + 34.0,
+                b.cy(),
+                text,
+                pal.text,
+                f32::INFINITY,
+            );
+        }
+    }
+}
+
+fn union_rect(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect::new(
+        x,
+        y,
+        a.right().max(b.right()) - x,
+        a.bottom().max(b.bottom()) - y,
+    )
+}
+
 /// What a popup's overlay signature holds of one open menu: its highlighted row, its scroll in
 /// bits and how many rows it has.
 type RowState = (Option<usize>, u32, usize);
@@ -274,6 +329,8 @@ pub enum MenuBody {
 pub struct Popup {
     pub kind: PopupKind,
     pub body: MenuBody,
+    /// Set by placement only when the root menu can hang flush under this button.
+    pub tab: Option<MenuTab>,
     /// The marked letters of the items are underlined: the menu was opened with Alt held, or Alt
     /// was pressed since (the Windows convention; a menu opened with the pointer shows none).
     pub access: bool,
@@ -316,6 +373,7 @@ impl Popup {
         Popup {
             kind,
             body: MenuBody::Menu(menu),
+            tab: None,
             access: false,
             serial: next_serial(),
             parents_seen: None,
@@ -330,6 +388,7 @@ impl Popup {
         Popup {
             kind,
             body: MenuBody::Cascade(cascade),
+            tab: None,
             access: false,
             serial: next_serial(),
             parents_seen: None,
@@ -387,7 +446,6 @@ impl Popup {
 
     /// The menu the popup draws first: its items and rows (`Menu::rect`, `Menu::items`). The
     /// window reads the menus through the methods here; the tests read these.
-    #[cfg(test)]
     pub fn root(&self) -> &Menu<Act> {
         match &self.body {
             MenuBody::Menu(m) => m,
@@ -544,11 +602,12 @@ impl Popup {
     }
 
     /// Places the menu and its open submenu inside `area`.
-    pub fn place_in(&mut self, p: &mut Painter, area: Rect) {
+    pub fn place_in(&mut self, p: &mut Painter, area: Rect, tab: Option<MenuTab>) {
         match &mut self.body {
             MenuBody::Menu(m) => m.place_in(p, area),
             MenuBody::Cascade(c) => c.place_in(p, cascade_room(area)),
         }
+        self.tab = tab.filter(|t| mdshared_ui::menu::joins(t.rect(), self.root().rect()));
     }
 
     /// Draws the menu and its open submenu at their presence `t.0` and `t.1`: each fades in as
@@ -566,20 +625,33 @@ impl Popup {
     ) {
         let (tm, ts) = t;
         let serial = self.serial;
-        match &mut self.body {
-            MenuBody::Menu(m) => {
-                m.draw_entering_with(p, area, tm, Entrance::Drop, |p, m| {
-                    m.draw_in_animated(p, pal, area, anim, ("menu-hover", serial));
+        let tab = self.tab.zip(self.tab_bounds());
+        // The surface fades in place with its tab. Keep the button's face visible throughout,
+        // and paint it after the blur so it is not also visible in the glass beneath it.
+        let draw_root = |m: &mut Menu<Act>, p: &mut Painter, room, anim: &mut Animator| {
+            let id = ("menu-hover", serial);
+            if let Some((tab, touched)) = tab {
+                let bounds = union_rect(m.drawn_bounds(), touched);
+                mdshared_ui::anim::pop(p, bounds, tm, (0.0, 0.0), |p| {
+                    m.draw_join_under(p, pal, tab.rect());
+                    m.draw_in_animated(p, pal, room, anim, id);
+                    m.draw_join_over(p, pal, tab.rect());
+                });
+                tab.draw_face(p, pal);
+            } else {
+                m.draw_entering_with(p, room, tm, Entrance::Drop, |p, m| {
+                    m.draw_in_animated(p, pal, room, anim, id);
                 });
             }
+        };
+        match &mut self.body {
+            MenuBody::Menu(m) => draw_root(m, p, area, anim),
             MenuBody::Cascade(c) => {
                 let room = cascade_room(area);
                 c.place_in(p, room);
                 let depth = c.depth();
                 if let Some(root) = c.menu_mut(0) {
-                    root.draw_entering_with(p, room, tm, Entrance::Drop, |p, m| {
-                        m.draw_in_animated(p, pal, room, anim, ("menu-hover", serial));
-                    });
+                    draw_root(root, p, room, anim);
                 }
                 // The menus are drawn one by one here, not by the cascade's own draw, which
                 // would compare what a parent drew under its frosted submenu: a submenu takes a
@@ -626,10 +698,26 @@ impl Popup {
 
     /// Everything the popup draws at any presence, its shadow and its drop included.
     pub fn presence_bounds(&self) -> Rect {
-        match &self.body {
+        let menu = match &self.body {
             MenuBody::Menu(m) => m.presence_bounds(),
             MenuBody::Cascade(c) => c.presence_bounds(),
-        }
+        };
+        self.tab_bounds().map_or(menu, |tab| union_rect(menu, tab))
+    }
+
+    /// Include the shadow around the tab in the fade, blur invalidation and repaint on close.
+    fn tab_bounds(&self) -> Option<Rect> {
+        let tab = self.tab?.rect();
+        let (menu, shadow) = (self.root().rect(), self.root().drawn_bounds());
+        Some(
+            Rect::new(
+                tab.x + shadow.x - menu.x,
+                tab.y + shadow.y - menu.y,
+                tab.w + shadow.w - menu.w,
+                tab.h + shadow.h - menu.h,
+            )
+            .inset(-1.0),
+        )
     }
 
     pub fn submenu_path(&self) -> &[usize] {

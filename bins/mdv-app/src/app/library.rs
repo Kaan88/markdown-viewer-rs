@@ -331,7 +331,7 @@ impl App {
             .iter()
             .map(|&s| Item::new(Act::NotesSort(s), s.label()).checked(s == sort))
             .collect();
-        let menu = Menu::new(items, b.right(), b.bottom() + 4.0, true);
+        let menu = Menu::new(items, b.right(), b.bottom() + crate::ui::MENU_GAP, true);
         self.show_popup(Popup::new(PopupKind::NotesSort, menu));
         self.ui.tips.hide();
     }

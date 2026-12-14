@@ -16,7 +16,7 @@
 
 use crate::chrome::{Ctx, glyph};
 use crate::gfx::{Face, Painter, Rect, mix};
-use crate::ui::{Hit, Scroller, Side, Ui};
+use crate::ui::{Hit, MenuTab, Scroller, Side, Ui};
 use crate::workspace::Workspace;
 use mdshared_app::job::Job;
 use mdshared_app::library::order::{self, Order, Sort};
@@ -1134,19 +1134,36 @@ fn row_side_text(
     (shown, w)
 }
 
+/// The Notes sort button, used by the pane and by the menu it opens.
+pub fn sort_tab(ui: &Ui, r: Rect) -> Option<MenuTab> {
+    (ui.notes.on && ui.notes.available && ui.notes.editable).then_some(MenuTab {
+        hit: Hit::NotesSort,
+        button: Rect::new(r.right() - 2.0 * HEAD_ACTION, r.y + 6.0, 28.0, 28.0),
+        glyph: glyph::SORT,
+        icon_size: 14.0,
+        label: None,
+    })
+}
+
 /// The Files pane showing the library: the rows, a note's folder dimmed at the right, a missing
 /// note marked, the count of a folder too large to read whole, and Refresh in the head.
 pub fn draw(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui, r: Rect) {
     let pal = *c.pal;
     draw_head_row(c, ui, r, "NOTES");
     // The sort button, left of Refresh, while the library folder is there to be sorted.
-    if ui.notes.on && ui.notes.available && ui.notes.editable {
-        let b = Rect::new(r.right() - 2.0 * HEAD_ACTION, r.y + 6.0, 28.0, 28.0);
-        if let Some(fill) = c.fill_for(Hit::NotesSort, false, false) {
-            c.p.rbox(b, 5.0, fill);
+    if let Some(sort) = sort_tab(ui, r) {
+        let b = sort.button;
+        if !ui
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.tab.is_some_and(|t| t.hit == sort.hit))
+        {
+            if let Some(fill) = c.fill_for(sort.hit, false, false) {
+                c.p.rbox(b, 5.0, fill);
+            }
+            c.p.icon(sort.glyph, sort.icon_size, b.cx(), b.cy(), pal.muted);
         }
-        c.p.icon(glyph::SORT, 14.0, b.cx(), b.cy(), pal.muted);
-        c.hit(Hit::NotesSort, b);
+        c.hit(sort.hit, b);
     }
     let b = Rect::new(r.right() - HEAD_ACTION, r.y + 6.0, 28.0, 28.0);
     if let Some(fill) = c.fill_for(Hit::NotesRefresh, false, false) {
