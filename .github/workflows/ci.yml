@@ -30,8 +30,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: System packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # All dependencies come from Ubuntu. The runner's Microsoft feed can return 403.
+          apt=(sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                            -o Dir::Etc::sourceparts=-)
+          "${apt[@]}" update
+          "${apt[@]}" install -y --no-install-recommends \
             cmake pkg-config fonts-noto-core fonts-dejavu-core fonts-noto-color-emoji \
             libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \

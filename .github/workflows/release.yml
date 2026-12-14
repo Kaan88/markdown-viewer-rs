@@ -102,8 +102,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Host tools (appimagetool, squashfs, fonts for the smoke test)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends squashfs-tools fonts-dejavu-core
+          # Use Ubuntu's signed sources, without relying on the runner's Microsoft feed.
+          apt=(sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                            -o Dir::Etc::sourceparts=-)
+          "${apt[@]}" update
+          "${apt[@]}" install -y --no-install-recommends squashfs-tools fonts-dejavu-core
           curl -fsSL -o /tmp/appimagetool.AppImage \
             https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool.AppImage" | sha256sum -c -
@@ -216,8 +219,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: System packages (the manifest test builds the app)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Use Ubuntu's signed sources, without relying on the runner's Microsoft feed.
+          apt=(sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                            -o Dir::Etc::sourceparts=-)
+          "${apt[@]}" update
+          "${apt[@]}" install -y --no-install-recommends \
             cmake pkg-config \
             libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \

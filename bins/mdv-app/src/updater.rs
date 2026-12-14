@@ -71,21 +71,19 @@ mod tests {
     }
 
     /// Set in the copy of the test binary that `an_installed_copy_gets_a_session` runs.
+    #[cfg(any(windows, target_os = "macos"))]
     const INSTALLED_COPY: &str = "MDVIEW_TEST_INSTALLED_COPY";
 
-    /// The copy runs from a plain folder, not under a cargo target: `session()` gives it a
-    /// session. Nothing here is a real install: the copy and the engine's stand-in live in a
-    /// scratch folder that is removed after.
+    /// Run a copy in the platform's install layout: a plain folder on Windows and an app bundle
+    /// on macOS. Both live in a scratch folder. Linux requires a running AppImage.
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn an_installed_copy_gets_a_session() {
-        if std::env::var_os(INSTALLED_COPY).is_some() {
-            let files = installed_files().expect("a copy outside cargo's target can update");
-            assert!(
-                files
-                    .app
-                    .canonicalize()
-                    .unwrap_or(files.app.clone())
-                    .starts_with(std::env::var_os(INSTALLED_COPY).unwrap())
+        if let Some(expected) = std::env::var_os(INSTALLED_COPY) {
+            let files = installed_files().expect("a copy in the install layout can update");
+            assert_eq!(
+                files.app.canonicalize().unwrap(),
+                std::path::PathBuf::from(expected)
             );
             match session() {
                 Some(Ok(_)) => {}
@@ -101,22 +99,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe_name = format!("mdview{}", std::env::consts::EXE_SUFFIX);
-        std::fs::copy(std::env::current_exe().unwrap(), dir.join(&exe_name)).unwrap();
+        let (installed, exe_dir) = if cfg!(target_os = "macos") {
+            let bundle = dir.join("mdview.app");
+            let bin = bundle.join("Contents/MacOS");
+            std::fs::create_dir_all(&bin).unwrap();
+            (bundle, bin)
+        } else {
+            (dir.join(&exe_name), dir.clone())
+        };
+        let exe = exe_dir.join(exe_name);
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         if let Some(engine) = APP.engine {
             let name = format!("{engine}{}", std::env::consts::EXE_SUFFIX);
-            std::fs::write(dir.join(name), b"engine").unwrap();
+            std::fs::write(exe_dir.join(name), b"engine").unwrap();
         }
         for extra in APP.extras {
             let name = format!("{extra}{}", std::env::consts::EXE_SUFFIX);
-            std::fs::write(dir.join(name), b"extra").unwrap();
+            std::fs::write(exe_dir.join(name), b"extra").unwrap();
         }
-        let out = std::process::Command::new(dir.join(&exe_name))
+        let out = std::process::Command::new(exe)
             .args([
                 "--exact",
                 "updater::tests::an_installed_copy_gets_a_session",
                 "--nocapture",
             ])
-            .env(INSTALLED_COPY, dir.canonicalize().unwrap())
+            .env(INSTALLED_COPY, installed.canonicalize().unwrap())
             .output();
         let _ = std::fs::remove_dir_all(&dir);
         let out = out.unwrap();
