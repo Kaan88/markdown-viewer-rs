@@ -14,6 +14,12 @@ fn scratch(name: &str) -> PathBuf {
     d
 }
 
+// Tabs and open events use resolved paths. Keep the fixture spelling at the app's inputs so
+// these tests still exercise a short Windows TEMP or macOS's /var alias.
+fn opened_file_is(opened: &Path, fixture: &Path) -> bool {
+    mdshared_app::paths::same_path(opened, &mdview::files::canonical_or_absolute(fixture))
+}
+
 /// A library of two groups with three notes, one of them gone, and a file outside it.
 fn library(name: &str, groups: usize) -> (PathBuf, PathBuf, PathBuf) {
     let root = scratch(name);
@@ -213,7 +219,7 @@ fn add_this_file_asks_the_first_time_then_writes_and_does_not_ask_again() {
     a.compose();
     assert!(
         a.ws.active_tab()
-            .is_some_and(|t| mdshared_app::paths::same_path(t.path(), &group)),
+            .is_some_and(|t| opened_file_is(t.path(), &group)),
         "the group's file is open"
     );
     a.ws.open(&outside).unwrap();
@@ -490,10 +496,7 @@ fn an_open_of_a_listed_note_is_written_to_the_librarys_log() {
     let opened = rx
         .recv_timeout(Duration::from_secs(10))
         .expect("the open is told");
-    assert!(
-        mdshared_app::paths::same_path(&opened, &alpha),
-        "{opened:?}"
-    );
+    assert!(opened_file_is(&opened, &alpha), "{opened:?}");
     // The window keeps it in its times: in Last opened the note opened is first, ahead of the
     // one never opened (which the manual order would have kept first).
     let (log_tx, log_rx) = channel();
@@ -2101,7 +2104,7 @@ fn a_launch_files_open_is_logged_once_the_library_is_found() {
     let told = receive_wake(&rx);
     assert!(
         matches!(&told, Wake::Note(crate::workspace::NoteEvent::Opened(p))
-            if mdshared_app::paths::same_path(p, &alpha))
+            if opened_file_is(p, &alpha))
     );
     a.woken(told);
     assert!(
