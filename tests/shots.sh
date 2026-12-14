@@ -419,14 +419,24 @@ printf '[library]\nsort=changed\n' >"$sorted/library.ini"
 # gets a fixed time, in the middle of a bucket of `fmt::age`, and the pane's shots draw the
 # same words every run ("2 h", "3 d", "20 d", "1 mo", "2 y"; Roadmap "1 h", so the Last-changed
 # pane leads with Work, the group with the newest note).
+touch_at() { # Unix timestamp, file
+    if [[ "$(uname -s)" == Darwin ]]; then
+        # BSD touch's -d accepts an ISO date, not a Unix timestamp.
+        local stamp
+        stamp="$(date -u -r "$1" +%Y%m%d%H%M.%S)"
+        TZ=UTC touch -t "$stamp" "$2"
+    else
+        touch -d "@$1" "$2"
+    fi
+}
 notes_ages() { # library-folder
     local t; t="$(date +%s)"
-    touch -d "@$((t - 5400))"    "$1/Work/Roadmap.md"
-    touch -d "@$((t - 9000))"    "$1/Personal/Budget.md"
-    touch -d "@$((t - 302400))"  "$1/Personal/Taxes.md"
-    touch -d "@$((t - 1771200))" "$1/Personal/Japan.md"
-    touch -d "@$((t - 3801600))" "$1/Personal/Lisbon.md"
-    touch -d "@$((t - 69120000))" "$1/Personal/Packing.md"
+    touch_at "$((t - 5400))"     "$1/Work/Roadmap.md"
+    touch_at "$((t - 9000))"     "$1/Personal/Budget.md"
+    touch_at "$((t - 302400))"   "$1/Personal/Taxes.md"
+    touch_at "$((t - 1771200))"  "$1/Personal/Japan.md"
+    touch_at "$((t - 3801600))"  "$1/Personal/Lisbon.md"
+    touch_at "$((t - 69120000))" "$1/Personal/Packing.md"
 }
 notes_ages "$nl/full"
 notes_ages "$nl/sorted"
