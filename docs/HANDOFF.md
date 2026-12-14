@@ -11,6 +11,10 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
+## Release 1.4.1 (2026-12-14, in preparation)
+
+mdview 1.4.1 is being released with the connected More, Recent and Notes sort menus and the fix for the line under fading pointer highlights in frosted menus (#30). The toolkit is pinned at `0588e518` (markdown-shared-rs #389). See [release notes](release-notes/1.4.1.md).
+
 ## Release 1.4.0 (2026-12-14, released)
 
 mdview 1.4.0 was released as [v1.4.0](https://github.com/Kaan88/markdown-viewer-rs/releases/tag/v1.4.0)
