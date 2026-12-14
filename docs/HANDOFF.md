@@ -11,9 +11,29 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
-## Release 1.4.1 (2026-12-14, in preparation)
+## Release 1.4.1 (2026-12-14, released)
 
-mdview 1.4.1 is being released with the connected More, Recent and Notes sort menus and the fix for the line under fading pointer highlights in frosted menus (#30). The toolkit is pinned at `0588e518` (markdown-shared-rs #389). See [release notes](release-notes/1.4.1.md).
+mdview 1.4.1 was released as [v1.4.1](https://github.com/Kaan88/markdown-viewer-rs/releases/tag/v1.4.1)
+at `c94ddda`, with toolkit `0588e518` (markdown-shared-rs #389), alongside mdedit 1.8.1.
+It holds #30: the ⋯ More, Recent and Notes sort menus hang from their buttons as one shape,
+and frosted menus no longer show a line under the hovered row. See [release notes](release-notes/1.4.1.md).
+
+The [release run 49280222243](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49280222243)
+was green in meta, Windows, Linux, both macOS architectures and publish. The
+[push CI run 49249854800](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49249854800)
+for `c94ddda` was green on Windows, Linux and macOS x86_64; its macOS aarch64 job was
+cancelled by the runner after 100 minutes without a failing test. The
+[pull-request CI run 49249864267](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49249864267)
+of the same commit was green on Linux, Windows and macOS aarch64. `mac-look` was green.
+
+The live release is neither a draft nor a pre-release and has 15 assets. The latest-download
+`mdview-update.txt`, `mdview-update-macos.txt` and `hub.txt` name 1.4.1; the notes file
+`mdview-1.4.1-release-notes.md` exists. All eight files named by the manifests downloaded with
+matching SHA-256 hashes. The published `mdview.exe --check-update` said "nothing newer";
+the 1.4.0 executable said "mdview 1.4.1 is available".
+
+Not verified: the Windows installer, an installed copy updating itself, and Mac and Linux files
+on a desktop.
 
 ## Release 1.4.0 (2026-12-14, released)
 
