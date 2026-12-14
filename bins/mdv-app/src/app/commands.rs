@@ -437,8 +437,13 @@ impl App {
 
     /// Where a popup hangs: below its bar button, or below "⋯" when the button is hidden.
     pub(super) fn popup_anchor(&self, kind: PopupKind) -> (f32, f32, bool) {
-        let below =
-            |r: Rect, right: bool| (if right { r.right() } else { r.x }, r.bottom() + 4.0, right);
+        let below = |r: Rect, right: bool| {
+            (
+                if right { r.right() } else { r.x },
+                r.bottom() + crate::ui::MENU_GAP,
+                right,
+            )
+        };
         match kind {
             PopupKind::Recent => {
                 if let Some(r) = self.hit_rect(Hit::Bar(BarItem::Recent)) {

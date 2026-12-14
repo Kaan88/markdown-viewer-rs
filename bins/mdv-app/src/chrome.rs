@@ -5,7 +5,7 @@ use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::keys;
 use crate::textfield::FieldColors;
 use crate::theme::Palette;
-use crate::ui::{BarItem, Hit, PopupKind, Ui};
+use crate::ui::{BarItem, Hit, MenuTab, PopupKind, Ui};
 use crate::workspace::{ThemeChoice, Workspace};
 use mdshared_ui::anim::Animator;
 use mdshared_ui::chrome::{
@@ -473,15 +473,66 @@ pub fn find_parts(frame: Rect, has_text: bool) -> (Rect, Option<Rect>) {
     )
 }
 
+fn bar_button_y(r: Rect) -> f32 {
+    r.y + (BAR_H - 32.0) / 2.0
+}
+
+fn more_button_x(r: Rect) -> f32 {
+    r.right() - MARGIN - ICON_BTN
+}
+
+/// Use this frame's bar plan, including when a resize hides Recent or moves its button.
+pub fn bar_menu_tab(
+    p: &mut Painter,
+    ws: &Workspace,
+    bar: Rect,
+    kind: PopupKind,
+) -> Option<MenuTab> {
+    let y = bar_button_y(bar);
+    let (item, x, w, glyph, label) = match kind {
+        PopupKind::Main => (
+            BarItem::More,
+            more_button_x(bar),
+            ICON_BTN,
+            glyph::MORE,
+            None,
+        ),
+        PopupKind::Recent => {
+            let text = bar_text(p, ws);
+            let plan = bar_plan(bar.w, &text);
+            if !plan.recent {
+                return None;
+            }
+            let x = bar.x + MARGIN + (labelled(text.open, plan.labels) + GAP) + (ICON_BTN + GAP);
+            (
+                BarItem::Recent,
+                x,
+                labelled(text.recent, plan.labels),
+                glyph::RECENT,
+                plan.labels.then_some("Recent"),
+            )
+        }
+        _ => return None,
+    };
+    Some(MenuTab {
+        hit: Hit::Bar(item),
+        button: Rect::new(x, y, w, 32.0),
+        glyph,
+        icon_size: 15.0,
+        label,
+    })
+}
+
 /// Draws the command bar into `r`.
 pub fn draw_bar(c: &mut Ctx, ws: &Workspace, ui: &mut Ui, r: Rect) {
     let pal = *c.pal;
     c.p.fill(r, pal.bar);
     let t = bar_text(c.p, ws);
     let plan = bar_plan(r.w, &t);
-    let y = r.y + (BAR_H - 32.0) / 2.0;
+    let y = bar_button_y(r);
     let cy = y + 16.0;
     let open = ui.popup_kind();
+    let joined = ui.popup.as_ref().and_then(|p| p.tab).map(|t| t.hit);
 
     let has_tab = ws.active().is_some();
     let button =
@@ -498,6 +549,10 @@ pub fn draw_bar(c: &mut Ctx, ws: &Workspace, ui: &mut Ui, r: Rect) {
             };
             let b = Rect::new(x, y, w, 32.0);
             let hit = Hit::Bar(item);
+            if joined == Some(hit) {
+                c.hit(hit, b);
+                return w;
+            }
             let menu_open = matches!(
                 (item, open),
                 (BarItem::Recent, Some(PopupKind::Recent)) | (BarItem::More, Some(PopupKind::Main))
@@ -573,7 +628,7 @@ pub fn draw_bar(c: &mut Ctx, ws: &Workspace, ui: &mut Ui, r: Rect) {
     }
 
     // Right group, from the right edge.
-    let mut rx = r.right() - MARGIN - ICON_BTN;
+    let mut rx = more_button_x(r);
     button(c, rx, BarItem::More, glyph::MORE, None, false);
     let choice = ws.theme_choice();
     let tw = labelled(t.theme, plan.labels);

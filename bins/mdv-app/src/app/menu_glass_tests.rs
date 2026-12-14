@@ -100,6 +100,31 @@ fn a_submenu_takes_a_new_copy_when_its_parent_changed_under_it() {
     assert_eq!(sub(&a), 2, "the parent's lit row moved beside it");
 }
 
+#[test]
+fn pointer_on_the_keyboard_row_redraws_it_and_refreshes_the_submenus_glass() {
+    let mut a = app(&["showcase.md", "tables.md"]);
+    a.open_popup(PopupKind::Main);
+    a.compose();
+    a.open_popup(PopupKind::Recent);
+    a.compose();
+    let popup = a.ui.popup.as_ref().unwrap();
+    let i = popup.root().hover.unwrap();
+    assert!(!popup.root().pointer_hover_fill_only());
+    let row = popup.root().row_rect(i);
+    let before = popup.submenu().unwrap().glass_taken();
+    assert!(a.compose().0.is_empty());
+
+    a.pointer_moved(row.x + 24.0, row.cy());
+    assert!(
+        !a.compose().0.is_empty(),
+        "the same row uses a different highlight"
+    );
+    let popup = a.ui.popup.as_ref().unwrap();
+    assert_eq!(popup.root().hover, Some(i));
+    assert!(popup.root().pointer_hover_fill_only());
+    assert_eq!(popup.submenu().unwrap().glass_taken(), before + 1);
+}
+
 /// The frame that opens a menu, frosted and opaque, at scale 1 and 1.5 (the figures in
 /// `docs/HANDOFF.md`): `cargo test --release -p mdview --bin mdview menu_opening_frame_cost --
 /// --ignored --nocapture`. Each figure is the median of 41 openings of the page menu and the

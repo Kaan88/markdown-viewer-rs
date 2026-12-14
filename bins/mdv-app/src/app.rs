@@ -67,6 +67,8 @@ mod library;
 mod library_tests;
 #[cfg(test)]
 mod menu_glass_tests;
+#[cfg(test)]
+mod menu_join_tests;
 mod modal;
 #[cfg(test)]
 mod motion_tests;
@@ -1268,9 +1270,20 @@ impl App {
                 }
                 None => 0.0,
             };
+            let tab = self.ui.popup_kind().and_then(|kind| match kind {
+                PopupKind::Main | PopupKind::Recent => self
+                    .areas
+                    .bar
+                    .and_then(|bar| chrome::bar_menu_tab(&mut p, &self.ws, bar, kind)),
+                PopupKind::NotesSort => self
+                    .areas
+                    .files
+                    .and_then(|files| crate::notes::sort_tab(&self.ui, files)),
+                _ => None,
+            });
             if let Some(popup) = self.ui.popup.as_mut() {
                 let room = menu_room(self.areas.title, w, h);
-                popup.place_in(&mut p, room);
+                popup.place_in(&mut p, room, tab);
             }
         }
         self.toast_until = self.toasts.deadline();
@@ -1337,6 +1350,7 @@ impl App {
             self.ui.popup.as_ref().map(|p| {
                 (
                     p.kind,
+                    p.tab.map(|t| t.hit),
                     sig(p.state()),
                     p.access,
                     // A menu fading in is drawn anew on each frame of it.
@@ -2841,8 +2855,28 @@ fn shot(mut app: App, path: &Path) -> i32 {
         }
         None => {}
     }
+    if app.args.menu_contrast
+        && let Some(popup) = app.ui.popup.as_mut()
+    {
+        popup.set_high_contrast(true);
+        popup.root_mut().step(true);
+    }
     // A menu part of the way into its fade-in: its first frame, then the frames' time moved on.
-    if let Some(ms) = app.args.menu_at
+    if let Some(ms) = app.args.menu_hover_at
+        && app.ui.popup.is_some()
+    {
+        let start = start_moving(&mut app);
+        frames_until(&mut app, start, 160);
+        if let Some(menu) = app.ui.popup.as_ref().map(Popup::root)
+            && let Some(i) = menu.items.iter().position(|item| item.enabled)
+        {
+            let row = menu.row_rect(i);
+            let now = app.frame_clock.unwrap_or(start);
+            app.pointer_moved_at(row.x + 24.0, row.cy(), now);
+            app.compose();
+            frames_until(&mut app, now, ms);
+        }
+    } else if let Some(ms) = app.args.menu_at
         && app.ui.popup.is_some()
     {
         let start = start_moving(&mut app);
