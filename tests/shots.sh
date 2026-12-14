@@ -100,6 +100,8 @@ shot menu-frosted-dark --dark --size 1000x700 --menu page "$fx/everything.md"
 # The joined main menu 21 ms into its fade-in. The tab and menu fade in place together.
 shot menu-main-fading-light --light --menu main --menu-at 21 "$fx/showcase.md"
 shot menu-main-fading-dark --dark --menu main --menu-at 21 "$fx/showcase.md"
+shot menu-main-pointer-hover-light --light --menu main --menu-hover-at 16 "$fx/showcase.md"
+shot menu-main-pointer-hover-dark --dark --menu main --menu-hover-at 16 "$fx/showcase.md"
 
 # Toasts: one at rest; one 50 ms into its entrance (part way in, below its place); a second
 # one pushed 200 ms in: the first has lifted out of its way (167 ms) and the second is coming

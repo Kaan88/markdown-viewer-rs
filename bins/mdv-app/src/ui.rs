@@ -309,9 +309,8 @@ fn union_rect(a: Rect, b: Rect) -> Rect {
     )
 }
 
-/// What a popup's overlay signature holds of one open menu: its highlighted row, its scroll in
-/// bits and how many rows it has.
-type RowState = (Option<usize>, u32, usize);
+/// The highlighted row and its style, scroll in bits, and row count for damage tracking.
+type RowState = (Option<usize>, bool, u32, usize);
 
 /// Everything of a popup that changes what is drawn when it is the same kind: each open menu's
 /// rows, and the path of open submenus.
@@ -348,7 +347,7 @@ pub struct Popup {
 /// the system's contrast theme the menu is opaque (`Popup::set_high_contrast`).
 pub fn menu_look() -> Look {
     let mut look = Look::ROUNDED;
-    look.glass = Some(Glass::DEFAULT);
+    look.glass = Some(Glass::DEFAULT.with_pointer_hover_fill_only());
     look
 }
 
@@ -730,16 +729,18 @@ impl Popup {
     /// The rows, scrolls and item counts of the menus, and the path of open submenus: what
     /// changes what is drawn for the overlay signature.
     pub fn state(&self) -> PopupState {
+        let rows = |m: &Menu<Act>| {
+            (
+                m.hover,
+                m.pointer_hover_fill_only(),
+                m.scroll().to_bits(),
+                m.items.len(),
+            )
+        };
         match &self.body {
-            MenuBody::Menu(m) => (
-                vec![(m.hover, m.scroll().to_bits(), m.items.len())],
-                Vec::new(),
-            ),
+            MenuBody::Menu(m) => (vec![rows(m)], Vec::new()),
             MenuBody::Cascade(c) => (
-                (0..c.depth())
-                    .filter_map(|k| c.menu(k))
-                    .map(|m| (m.hover, m.scroll().to_bits(), m.items.len()))
-                    .collect(),
+                (0..c.depth()).filter_map(|k| c.menu(k)).map(rows).collect(),
                 c.path().to_vec(),
             ),
         }
@@ -747,7 +748,7 @@ impl Popup {
 }
 
 /// What the menus under a cascade's deepest one draw, as a number: each one's place, lit row,
-/// scroll and blurred copies taken, the access keys shown and the root's presence.
+/// highlight style, scroll and blurred copies taken, the access keys shown and root presence.
 fn parents_sig(c: &Cascade<Act>, access: bool, t: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -756,7 +757,13 @@ fn parents_sig(c: &Cascade<Act>, access: bool, t: f32) -> u64 {
         if let Some(m) = c.menu(k) {
             let r = m.rect();
             (r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()).hash(&mut h);
-            (m.hover, m.scroll().to_bits(), m.glass_taken()).hash(&mut h);
+            (
+                m.hover,
+                m.pointer_hover_fill_only(),
+                m.scroll().to_bits(),
+                m.glass_taken(),
+            )
+                .hash(&mut h);
         }
     }
     h.finish()

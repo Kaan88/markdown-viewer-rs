@@ -2862,7 +2862,21 @@ fn shot(mut app: App, path: &Path) -> i32 {
         popup.root_mut().step(true);
     }
     // A menu part of the way into its fade-in: its first frame, then the frames' time moved on.
-    if let Some(ms) = app.args.menu_at
+    if let Some(ms) = app.args.menu_hover_at
+        && app.ui.popup.is_some()
+    {
+        let start = start_moving(&mut app);
+        frames_until(&mut app, start, 160);
+        if let Some(menu) = app.ui.popup.as_ref().map(Popup::root)
+            && let Some(i) = menu.items.iter().position(|item| item.enabled)
+        {
+            let row = menu.row_rect(i);
+            let now = app.frame_clock.unwrap_or(start);
+            app.pointer_moved_at(row.x + 24.0, row.cy(), now);
+            app.compose();
+            frames_until(&mut app, now, ms);
+        }
+    } else if let Some(ms) = app.args.menu_at
         && app.ui.popup.is_some()
     {
         let start = start_moving(&mut app);
