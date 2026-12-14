@@ -1,18 +1,18 @@
-# Checks on every push to main or f/macos and every pull request: formatting, clippy (warnings
-# are errors), the tests, and the headless screenshot suite as a smoke test, on Linux, on real
-# Windows and on real Macs (Apple Silicon and Intel).
+# Checks on every push to main and every pull request: formatting, clippy (warnings
+# are errors), the tests, and the headless screenshot suite as a smoke test, on Linux and real
+# Windows; macOS (Apple Silicon and Intel) runs on pushes to main and manual runs.
 # See docs/CI.md.
 name: ci
 
 on:
   push:
-    branches: [main, f/macos]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -103,12 +103,11 @@ jobs:
           retention-days: 14
 
   macos:
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        # Intel only on a push (main, f/macos) or by hand: GitHub queues macos-15-intel for an
-        # hour or more, so a pull request waits for Apple Silicon alone (D-313).
-        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["aarch64"]' || '["aarch64","x86_64"]') }}
+        arch: [aarch64, x86_64]
     runs-on: ${{ matrix.arch == 'x86_64' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90
     steps:
