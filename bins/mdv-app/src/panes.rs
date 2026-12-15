@@ -9,7 +9,7 @@ use crate::workspace::Workspace;
 use mdshared_ui::anim::Animator;
 pub use mdshared_ui::pane::ROW;
 use mdshared_ui::pane::{HEAD, ROW_H, draw_head, draw_row_fill, draw_splitter};
-pub use mdshared_ui::scroll::{draw_scrollbar, offset_for_thumb, scrollbar};
+pub use mdshared_ui::scroll::{draw_scrollbar, scrollbar};
 use mdview::commands::strings;
 
 fn pane_head(c: &mut Ctx, r: Rect, title: &str) {
@@ -165,10 +165,7 @@ pub fn draw_files(c: &mut Ctx, anim: &mut Animator, ws: &Workspace, ui: &mut Ui,
         let active = c.hover == Some(thumb_hit)
             || matches!(
                 ui.drag,
-                Some(crate::ui::Drag::Thumb {
-                    target: Scroller::Pane(Side::Files),
-                    ..
-                })
+                Some(crate::ui::Drag::Bar(Scroller::Pane(Side::Files)))
             );
         draw_scrollbar(c.p, &pal, track, thumb, active);
         c.hit(thumb_hit, track);
@@ -301,10 +298,7 @@ pub fn draw_outline(c: &mut Ctx, ws: &Workspace, ui: &mut Ui, r: Rect) {
         let active = c.hover == Some(thumb_hit)
             || matches!(
                 ui.drag,
-                Some(crate::ui::Drag::Thumb {
-                    target: Scroller::Pane(Side::Outline),
-                    ..
-                })
+                Some(crate::ui::Drag::Bar(Scroller::Pane(Side::Outline)))
             );
         draw_scrollbar(c.p, &pal, track, thumb, active);
         c.hit(thumb_hit, track);
@@ -331,10 +325,7 @@ fn outline_in_use(ui: &Ui) -> bool {
         )
     ) || matches!(
         ui.drag,
-        Some(crate::ui::Drag::Thumb {
-            target: Scroller::Pane(Side::Outline),
-            ..
-        })
+        Some(crate::ui::Drag::Bar(Scroller::Pane(Side::Outline)))
     )
 }
 

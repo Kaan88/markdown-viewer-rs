@@ -27,10 +27,11 @@ use crate::ui::{
     PopupKind, REGIONS, Region, Scroller, Side, Ui,
 };
 use crate::updater;
-use crate::workspace::{Click, LinkOutcome, ThemeChoice, Workspace};
+use crate::workspace::{Click, LinkOutcome, NoteAction, StatusLine, ThemeChoice, Workspace};
 use mdshared_app::sister::Request;
 use mdshared_ui::anim::{Animator, Id};
 use mdshared_ui::corners::Corners;
+use mdshared_ui::overlay::{RichToast, Toast, ToastHit};
 use mdview::commands::CommandId as C;
 use mdview::watch::FileWatcher;
 use mdview_render::Bitmap;
@@ -43,7 +44,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
-    ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+    ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
@@ -51,6 +52,8 @@ use winit::window::{
     CursorIcon, ResizeDirection, Theme as WinTheme, Window, WindowId, WindowLevel,
 };
 
+#[cfg(test)]
+mod bar_tests;
 mod cards;
 mod commands;
 mod crash;
@@ -62,6 +65,10 @@ mod input;
 mod library;
 #[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod menu_glass_tests;
+#[cfg(test)]
+mod menu_join_tests;
 mod modal;
 #[cfg(test)]
 mod motion_tests;
@@ -69,7 +76,11 @@ mod slides;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod toast_tests;
+#[cfg(test)]
 mod toolkit_routes_tests;
+#[cfg(test)]
+mod update_tests;
 
 /// Over a vertical scrollbar at the window's right edge the east resize band is only this wide
 /// (px), so the thumb, which starts 3 px in, can be grabbed.
@@ -96,7 +107,7 @@ const WHEEL_LINES: f32 = 2.0;
 /// Pane wheel step, logical px per notch.
 const PANE_WHEEL: f32 = 90.0;
 /// Pointer travel that still counts as the same spot for a double click.
-const CLICK_SLOP: f32 = 4.0;
+pub(crate) const CLICK_SLOP: f32 = 4.0;
 /// The watcher follows the indexed notes of the open folder up to this many, so a note saved
 /// anywhere in it refreshes the backlinks. A larger folder is refreshed by the other wakes only.
 const WATCHED_NOTES: usize = 5_000;
@@ -105,6 +116,10 @@ const WATCHED_NOTE_FOLDERS: usize = 1_000;
 
 /// How long a file watcher wake waits for the rest of a burst of changes.
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long after launch the hidden first frame waits for the active tab's document, read on a
+/// worker while the window is made (mdedit's `LOAD_WAIT`). A file slower than that shows its
+/// tab with an empty page, and the page when it arrives.
+const LOAD_WAIT: Duration = Duration::from_millis(400);
 
 pub enum Wake {
     /// The single-instance listener queued paths.
@@ -129,6 +144,8 @@ pub enum Wake {
     Preview,
     /// An updater thread has an answer.
     Update(updater::Event),
+    /// The guarded session's installation finished (`updater::Guarded::spawn_install`).
+    Installed(Result<(), updater::InstallError>),
     /// The helper thread asked whether a window of mdedit still answers: true if one does.
     Sister(bool),
     /// A file or folder dialog, which runs on a helper thread off Windows, was closed.
@@ -138,6 +155,21 @@ pub enum Wake {
     Export(export::Progress),
     /// The helper thread found where the notes library is, as the window started.
     Library(crate::notes::Found),
+    /// The notes library's times were read on their thread (`notes.rs`).
+    LibraryTimes,
+    /// The worker saved an open in this library's log.
+    LibraryLogged(PathBuf),
+    /// The library's log of opens could not be written by its worker:
+    /// the text says why, for the status strip.
+    LibraryLog(String),
+    /// The open-log worker has finished every open accepted before closing.
+    LibraryLogDrained,
+    /// A library edit finished on its worker.
+    LibraryWritten(Result<crate::notes::Written, crate::notes::WriteError>),
+    /// The workspace opened a tab of, or wrote, a file the notes library lists.
+    Note(crate::workspace::NoteEvent),
+    /// A file was read and parsed on its worker (`workspace/load.rs`).
+    Loaded,
 }
 
 /// What another thread wakes the loop with: winit's proxy in a window; in a test, a channel the
@@ -203,6 +235,11 @@ struct App {
     args: Args,
     ws: Workspace,
     ui: Ui,
+    /// A released picture click waiting to see whether it is part of a double click.
+    picture_click: Option<(mdview_render::ImageHit, Instant, crate::zoom::Origin)>,
+    /// Notes row indices belong to the drawn pane and may change on an async rebuild.
+    notes_drawn_stamp: u64,
+    notes_press_stamp: Option<u64>,
     window: Option<Rc<Window>>,
     /// Where the window was before the editor's "Preview side by side" placed it, while it is
     /// still there.
@@ -221,12 +258,23 @@ struct App {
     /// as the window is made and read only on the helper thread (`look_for_library`); `None`
     /// when this run has no library (a scratch or session-less run without `MDEDIT_SETTINGS`).
     library_settings: Option<PathBuf>,
+    /// The library has been looked for ([`App::library_found`]): an open before that waits
+    /// in `opens_waiting` for the folder to log it in.
+    library_looked: bool,
+    library_writing: bool,
+    library_exit_notice_until: Option<Instant>,
+    library_io: Option<library::LibraryIo>,
+    open_log: Option<std::sync::mpsc::Sender<library::OpenLogWork>>,
+    open_log_draining: bool,
+    opens_waiting: Vec<(PathBuf, std::time::SystemTime)>,
     /// A file or folder dialog is open (off Windows, where it runs beside the window); a second
     /// request is ignored until its answer arrives.
     #[cfg(not(windows))]
     dialog_open: bool,
     /// An export or print is under way on its helper thread; a second request waits for it.
     exporting: bool,
+    /// Where print copies go instead of the live place; set by tests so none can reach real data.
+    print_root: Option<PathBuf>,
     incoming: Option<Receiver<Request>>,
     watcher: Option<FileWatcher>,
     /// The folders the watcher follows for the Files pane: the tree's root and expanded folders
@@ -284,6 +332,11 @@ struct App {
     pinch: mdshared_ui::window::PinchZoom,
     /// The mouse in the find box: clicks, drags and the scroll past its ends (`find_hit`).
     find_pointer: crate::textfield::Pointer,
+    /// The pointer on each scroller's bar (toolkit `scroll::BarPointer`).
+    bar_ptrs: crate::ui::BarPointers,
+    /// The updater's session, made once, the first time it is needed (`updater::session`):
+    /// the installation as this process found it.
+    update_session: Option<Result<updater::Guarded, updater::InstallError>>,
     cursor: CursorIcon,
     last_title: String,
     /// The active file, to follow it in the Files tree when it changes.
@@ -356,10 +409,20 @@ struct App {
     /// The system's wish for less motion is watched (from the first frame on).
     motion_watched: bool,
     /// The toasts on screen and leaving (`crate::motion::toasts`), the status line they were
-    /// last brought up to date with, and this frame's: each one's key, text, presence and lift.
-    toasts: mdshared_ui::anim::stack::Stack<String>,
-    toast_seen: Option<(String, Instant, bool)>,
-    toast_frame: Vec<(u64, String, f32, f32)>,
+    /// last brought up to date with, and this frame's: each one's key, toast, presence and lift.
+    toasts: mdshared_ui::anim::stack::Stack<Note>,
+    toast_seen: Option<StatusLine>,
+    toast_frame: Vec<(u64, Note, f32, f32)>,
+    /// This frame's toasts as drawn: each one's key, its placed toast and its presence.
+    toast_placed: Vec<(u64, RichToast, f32)>,
+    /// The toast and the part of it under the pointer, for a toast with a link.
+    toast_hover: Option<(u64, ToastHit)>,
+    /// What a toast's "Show in folder" would have shown, in a test.
+    #[cfg(test)]
+    revealed: Vec<PathBuf>,
+    /// Makes a test's reveal fail, as when the file is gone.
+    #[cfg(test)]
+    reveal_fails: bool,
     /// A shot part way through a motion: it moves whatever the setting and the system say.
     forced_motion: bool,
     /// The system's contrast theme as a test gives it; `None` reads the platform's answer. Only
@@ -414,6 +477,9 @@ impl App {
             args,
             ws,
             ui,
+            picture_click: None,
+            notes_drawn_stamp: 0,
+            notes_press_stamp: None,
             window: None,
             tiling: Default::default(),
             placed_for: None,
@@ -421,9 +487,17 @@ impl App {
             surface: None,
             proxy: None,
             library_settings,
+            library_looked: false,
+            library_writing: false,
+            library_exit_notice_until: None,
+            library_io: None,
+            open_log: None,
+            open_log_draining: false,
+            opens_waiting: Vec::new(),
             #[cfg(not(windows))]
             dialog_open: false,
             exporting: false,
+            print_root: None,
             incoming: None,
             watcher: None,
             watch_due: None,
@@ -463,6 +537,8 @@ impl App {
                 platform::double_click_time(),
                 (CLICK_SLOP, CLICK_SLOP),
             ),
+            bar_ptrs: crate::ui::BarPointers::new(),
+            update_session: None,
             cursor: CursorIcon::Default,
             last_title: String::new(),
             last_active: None,
@@ -502,6 +578,12 @@ impl App {
             toasts: crate::motion::toasts(),
             toast_seen: None,
             toast_frame: Vec::new(),
+            toast_placed: Vec::new(),
+            toast_hover: None,
+            #[cfg(test)]
+            revealed: Vec::new(),
+            #[cfg(test)]
+            reveal_fails: false,
             forced_motion: false,
             contrast: None,
             #[cfg(test)]
@@ -596,11 +678,21 @@ impl App {
     /// Ends the app: the window's size and the session are saved and the loop is told to stop.
     /// Once only, however often it is asked.
     fn finish(&mut self, event_loop: &ActiveEventLoop) {
-        if event_loop.exiting() {
+        if event_loop.exiting() || !self.ready_to_exit(Instant::now()) {
             return;
         }
         self.closing();
         event_loop.exit();
+    }
+
+    fn ready_to_exit(&self, now: Instant) -> bool {
+        self.exit
+            && !self.library_writing
+            && self.opens_waiting.is_empty()
+            && !self.open_log_draining
+            && self
+                .library_exit_notice_until
+                .is_none_or(|until| now >= until)
     }
 
     /// What the window does as it closes, before the loop stops: its size and the session are
@@ -637,6 +729,8 @@ impl App {
             self.full = true;
         }
         if pal != self.pal {
+            self.end_held();
+            self.ui.last_press = None;
             // A light/dark change crossfades from the frame the window shows now — still the old
             // palette's, since every frame draws into this one bitmap. Release any earlier
             // snapshot before copying it. Slides don't blend; neither does frosted chrome,
@@ -791,11 +885,19 @@ impl App {
                     Some(Drag::Splitter {
                         side: Side::Files,
                         ..
-                    }) | Some(Drag::Thumb {
-                        target: Scroller::Pane(Side::Files),
-                        ..
-                    })
+                    }) | Some(Drag::Bar(Scroller::Pane(Side::Files)))
                 );
+                // The held row of the Notes face and where it would land: the pane follows the
+                // pointer while a drag is on (the ghost and the drop line).
+                let notes_drag = ui.notes_drag.is_dragging().then(|| {
+                    sig((
+                        ui.notes_drag.source(),
+                        ui.notes_drag.target(),
+                        ui.notes_drag
+                            .pointer()
+                            .map(|p| (p.0.to_bits(), p.1.to_bits())),
+                    ))
+                });
                 sig((
                     common,
                     ui.tree.root(),
@@ -805,6 +907,7 @@ impl App {
                     active,
                     ui.panes.files_scroll.to_bits(),
                     drag,
+                    notes_drag,
                 ))
             }
             Region::Outline => {
@@ -819,10 +922,7 @@ impl App {
                     Some(Drag::Splitter {
                         side: Side::Outline,
                         ..
-                    }) | Some(Drag::Thumb {
-                        target: Scroller::Pane(Side::Outline),
-                        ..
-                    })
+                    }) | Some(Drag::Bar(Scroller::Pane(Side::Outline)))
                 );
                 let backlinks: Vec<(&str, &str)> = self
                     .ws
@@ -842,13 +942,7 @@ impl App {
                 ))
             }
             Region::Page => {
-                let drag = matches!(
-                    ui.drag,
-                    Some(Drag::Thumb {
-                        target: Scroller::Page,
-                        ..
-                    })
-                );
+                let drag = matches!(ui.drag, Some(Drag::Bar(Scroller::Page)));
                 let missing = self.ws.active_tab().map(|t| t.is_missing());
                 let recents = if self.ws.active().is_none() {
                     sig(self.ws.recents())
@@ -985,12 +1079,12 @@ impl App {
     /// if it is leaving.
     fn sync_toasts(&mut self, now: Instant) {
         self.toasts.tick(now);
-        let line = (self.ws.status_line()).map(|s| (s.text.clone(), s.at, s.stack));
+        let line = self.ws.status_line().cloned();
         if line != self.toast_seen {
             match (&line, self.ws.status_expires()) {
                 // A message already past its time (set long before this frame) is not shown.
-                (Some((text, _, stack)), Some(until)) if until > now => {
-                    self.show_toast(text, until, *stack)
+                (Some(s), Some(until)) if until > now => {
+                    self.show_toast(Note::of(s), until, s.stack)
                 }
                 (None, _) => self.toasts.hide_all(),
                 _ => {}
@@ -1001,7 +1095,7 @@ impl App {
         if self.toasts.is_empty() {
             return;
         }
-        // The height of a toast as `Bubble::toast` makes it (the same for every text).
+        // The height of a toast as the toolkit places it (the same for every text).
         let h = mdshared_ui::overlay::TOAST_H;
         let gap = crate::motion::TOAST_GAP;
         let shown = (self.toasts).frame(&mut self.anim, crate::motion::TOASTS, |_| h, gap);
@@ -1011,15 +1105,15 @@ impl App {
             .collect();
     }
 
-    /// Shows `text` until `until`: under the others when `stack`, in their place otherwise.
-    fn show_toast(&mut self, text: &str, until: Instant, stack: bool) {
+    /// Shows `note` until `until`: under the others when `stack`, in their place otherwise.
+    fn show_toast(&mut self, note: Note, until: Instant, stack: bool) {
         if stack {
             // The shared stack makes a new toast wait for the ones above to lift, and not at all
             // when the animator does not animate (shared PR 24), so a still frame has it at once.
-            self.toasts.show(text.to_string(), Some(until));
+            self.toasts.show(note, Some(until));
             return;
         }
-        let key = self.toasts.replace_newest(text.to_string(), Some(until));
+        let key = self.toasts.replace_newest(note, Some(until));
         let others: Vec<u64> = (self.toasts.current())
             .map(|(k, _)| k)
             .filter(|k| *k != key)
@@ -1145,6 +1239,8 @@ impl App {
         // Overlays: lay them out, then redraw every region under them if they or those changed.
         let pal = self.pal;
         let mut bubbles = Vec::new();
+        let hints_before;
+        let mut toasts = std::mem::take(&mut self.toast_placed);
         {
             let mut p = Painter::new(&mut self.screen, &mut self.gfx, self.scale);
             let page = self.areas.page;
@@ -1154,14 +1250,15 @@ impl App {
             // The toasts, each lifted above the ones under it to a whole device pixel (so its
             // text stays on the grid), at its presence. One that would reach above the page
             // (a short window) is left out, except the bottom one: a window however short still
-            // shows its one status.
-            for (_, text, t, lift) in &self.toast_frame {
-                let mut b = Bubble::toast(&mut p, text, page);
-                b.rect.y = toast_y(b.rect.y, *lift, self.scale);
-                if *lift > 0.0 && b.rect.y < page.y + crate::motion::TOAST_GAP {
+            // shows its one status. Drawn after the link hint and before the tip.
+            hints_before = bubbles.len();
+            toasts.clear();
+            for (key, note, t, lift) in &self.toast_frame {
+                let r = note.place(&mut p, page, *lift, self.scale);
+                if *lift > 0.0 && r.rect.y < page.y + crate::motion::TOAST_GAP {
                     continue;
                 }
-                bubbles.push((b, *t));
+                toasts.push((*key, r, *t));
             }
             // The tip fades in as it shows (`motion::TIP`), and goes at once. One name for
             // every tip: a neighbour's, shown at once while one shows, is there at once.
@@ -1173,9 +1270,20 @@ impl App {
                 }
                 None => 0.0,
             };
+            let tab = self.ui.popup_kind().and_then(|kind| match kind {
+                PopupKind::Main | PopupKind::Recent => self
+                    .areas
+                    .bar
+                    .and_then(|bar| chrome::bar_menu_tab(&mut p, &self.ws, bar, kind)),
+                PopupKind::NotesSort => self
+                    .areas
+                    .files
+                    .and_then(|files| crate::notes::sort_tab(&self.ui, files)),
+                _ => None,
+            });
             if let Some(popup) = self.ui.popup.as_mut() {
                 let room = menu_room(self.areas.title, w, h);
-                popup.place_in(&mut p, room);
+                popup.place_in(&mut p, room, tab);
             }
         }
         self.toast_until = self.toasts.deadline();
@@ -1187,6 +1295,7 @@ impl App {
                 _ => b.bounds(),
             })
             .collect();
+        bounds.extend(toasts.iter().map(|(_, r, _)| r.presence_bounds()));
         bounds.extend(card.iter().map(crate::preview::Layout::bounds));
         if let Some(popup) = &self.ui.popup {
             // Everything a menu touches as it fades in, its shadow and its drop included.
@@ -1224,10 +1333,24 @@ impl App {
                     )
                 })
                 .collect::<Vec<_>>(),
+            toasts
+                .iter()
+                .map(|(key, r, t)| {
+                    (
+                        *key,
+                        r.rect.x.to_bits(),
+                        r.rect.y.to_bits(),
+                        r.rect.w.to_bits(),
+                        t.to_bits(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            self.toast_hover,
             card.as_ref().map(crate::preview::Layout::key),
             self.ui.popup.as_ref().map(|p| {
                 (
                     p.kind,
+                    p.tab.map(|t| t.hit),
                     sig(p.state()),
                     p.access,
                     // A menu fading in is drawn anew on each frame of it.
@@ -1318,6 +1441,19 @@ impl App {
                     .is_some_and(|rr| under.iter().any(|b| overlaps(*b, rr)))
         });
         let draw_overlays = !bounds.is_empty() && (overlay_changed || any_under_dirty || self.full);
+        // A frosted menu lays down the blurred copy it took when it opened: content drawn anew
+        // where its blur reads (a region whose own state changed, not one redrawn only because
+        // the menu over it changed) is a new picture under it, and it takes a new copy.
+        if let Some(popup) = self.ui.popup.as_mut() {
+            let reach = popup.glass_reach();
+            let changed = self.full
+                || REGIONS.iter().any(|&r| {
+                    dirty[r.index()] && self.areas.region(r).is_some_and(|rr| overlaps(rr, reach))
+                });
+            if changed {
+                popup.under_changed();
+            }
+        }
         if overlay_changed || any_under_dirty {
             for r in REGIONS {
                 if let Some(rr) = self.areas.region(r)
@@ -1391,6 +1527,7 @@ impl App {
                     Region::Files => {
                         self.anim.group(crate::motion::FILES);
                         panes::draw_files(&mut c, &mut self.anim, &self.ws, &mut self.ui, rect);
+                        self.notes_drawn_stamp = self.ui.notes.row_stamp;
                         self.anim.ungroup();
                         files_drawn = true;
                     }
@@ -1441,16 +1578,32 @@ impl App {
                     // At rest (1) each is `draw_in`, pixel for pixel; the hover fill of a row
                     // fades in on the row the pointer or the keys reach (`draw_in_animated`).
                     self.anim.group(crate::motion::MENUS);
-                    popup.draw(c.p, &pal, room, self.menu_t, &mut self.anim);
+                    popup.draw(c.p, &pal, room, self.menu_t, menus_moving, &mut self.anim);
                     self.anim.ungroup();
                     menus_drawn = true;
                 }
-                for (b, t) in &bubbles {
-                    if *t >= 1.0 {
-                        b.draw(c.p, &pal);
+                let draw_bubble = |p: &mut Painter, b: &Bubble, t: f32| {
+                    if t >= 1.0 {
+                        b.draw(p, &pal);
                     } else {
-                        b.draw_presence(c.p, &pal, *t);
+                        b.draw_presence(p, &pal, t);
                     }
+                };
+                for (b, t) in &bubbles[..hints_before] {
+                    draw_bubble(c.p, b, *t);
+                }
+                for (key, r, t) in &toasts {
+                    let hover = (self.toast_hover)
+                        .filter(|(k, _)| k == key)
+                        .map(|(_, part)| part);
+                    if *t >= 1.0 {
+                        r.draw(c.p, &pal, hover);
+                    } else {
+                        r.draw_presence(c.p, &pal, *t, hover);
+                    }
+                }
+                for (b, t) in &bubbles[hints_before..] {
+                    draw_bubble(c.p, b, *t);
                 }
                 if let Some(l) = &card {
                     crate::preview::draw(l, c.p, &pal);
@@ -1536,6 +1689,7 @@ impl App {
                 }
             }
         }
+        self.toast_placed = toasts;
         // A pane left undrawn keeps its chevrons: a folder clicked on a later frame turns from
         // where it was drawn, instead of being taken for new (and shown at rest).
         if !files_drawn {
@@ -2249,6 +2403,14 @@ fn frame_report(w: &Window) -> String {
 }
 
 impl ApplicationHandler<Wake> for App {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. })
+            && self.library_exit_notice_until.is_some()
+        {
+            self.finish(event_loop);
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -2341,6 +2503,13 @@ impl ApplicationHandler<Wake> for App {
         self.window = Some(window);
         self.present_window();
         stage(self.started, "surface");
+        // The document has been read on its worker while the window was made; wait a little
+        // more for it if it is not there yet.
+        if self.ws.wait_loads(self.started + LOAD_WAIT) {
+            stage(self.started, "document read and parsed");
+        } else {
+            stage(self.started, "document still being read");
+        }
         self.draw();
         stage(self.started, "first draw returned");
         // `--scroll` in a window too, so a check can start with the page scrolled.
@@ -2360,14 +2529,21 @@ impl ApplicationHandler<Wake> for App {
         self.started_by_editor();
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
+        let library_progress = matches!(
+            wake,
+            Wake::LibraryWritten(_) | Wake::LibraryLogDrained | Wake::Library(_)
+        );
         self.woken(wake);
+        if self.exit && library_progress {
+            self.finish(event_loop);
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                self.exit = true;
+                self.request_exit();
                 // Ended here, not in `about_to_wait`: the loop reads an exit asked for there only
                 // after the next event, and a close that comes from the system alone (the
                 // taskbar's "Close window") is followed by none, so the window stayed open.
@@ -2525,12 +2701,13 @@ impl ApplicationHandler<Wake> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Focused time: the tab in front while the window has the focus.
         let showing = self.focused && !self.occluded;
-        self.ws.focus_tick(showing, std::time::Instant::now());
-        if self.exit {
+        let now = Instant::now();
+        self.ws.focus_tick(showing, now);
+        if self.ready_to_exit(now) {
             self.finish(event_loop);
             return;
         }
-        if self.steps.is_some() && !self.first {
+        if self.steps.is_some() && !self.first && !self.exit {
             // The steps measure scrolling a refined page, as a reader who scrolls after the
             // first second sees it; refinement itself runs first, in its usual slices.
             if self.refine_slice() {
@@ -2587,6 +2764,27 @@ impl ApplicationHandler<Wake> for App {
 }
 
 /// Renders one state to a PNG without a window (`--shot`).
+impl App {
+    /// For a shot: the settings row of `--flip-setting` (turned with Space later) or of
+    /// `--focus-setting` (left as it is) takes the keyboard, its page drawn at rest. Neither
+    /// flag: nothing. Both together, or a row the open dialog does not have: why not.
+    fn focus_shot_setting(&mut self) -> Result<(), String> {
+        let id = match (self.args.flip_setting, self.args.focus_setting) {
+            (None, None) => return Ok(()),
+            (Some(_), Some(_)) => {
+                return Err("--flip-setting and --focus-setting cannot go together".to_string());
+            }
+            (Some(id), None) | (None, Some(id)) => id,
+        };
+        if !(self.ui.settings.as_mut()).is_some_and(|f| f.focus_row(id)) {
+            return Err(format!("no setting {id} to focus in the settings dialog"));
+        }
+        self.full = true;
+        self.compose();
+        Ok(())
+    }
+}
+
 fn shot(mut app: App, path: &Path) -> i32 {
     let (lw, lh) = app.args.size.unwrap_or((1280, 800));
     app.scale = app.args.scale.unwrap_or_else(platform::system_scale);
@@ -2607,6 +2805,9 @@ fn shot(mut app: App, path: &Path) -> i32 {
         (app.args.demo_untitled.as_deref()).and_then(|file| std::fs::read_to_string(file).ok())
     {
         (app.ws).document_text("mdedit-0-1", Some("Untitled 1"), Some(text), None, true);
+    }
+    if app.args.loading {
+        app.ws.show_loading();
     }
     app.compose();
     if let Some(px) = app.args.scroll {
@@ -2645,6 +2846,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
             app.right_press();
         }
         Some(ShotMenu::Library) => app.library_groups_for_shot(),
+        Some(ShotMenu::NotesSort) => app.notes_sort_for_shot(),
         Some(ShotMenu::Find) => {
             if let Some(r) = app.hit_rect(Hit::Find) {
                 app.ui.mouse = (r.x + 60.0, r.cy());
@@ -2653,8 +2855,28 @@ fn shot(mut app: App, path: &Path) -> i32 {
         }
         None => {}
     }
+    if app.args.menu_contrast
+        && let Some(popup) = app.ui.popup.as_mut()
+    {
+        popup.set_high_contrast(true);
+        popup.root_mut().step(true);
+    }
     // A menu part of the way into its fade-in: its first frame, then the frames' time moved on.
-    if let Some(ms) = app.args.menu_at
+    if let Some(ms) = app.args.menu_hover_at
+        && app.ui.popup.is_some()
+    {
+        let start = start_moving(&mut app);
+        frames_until(&mut app, start, 160);
+        if let Some(menu) = app.ui.popup.as_ref().map(Popup::root)
+            && let Some(i) = menu.items.iter().position(|item| item.enabled)
+        {
+            let row = menu.row_rect(i);
+            let now = app.frame_clock.unwrap_or(start);
+            app.pointer_moved_at(row.x + 24.0, row.cy(), now);
+            app.compose();
+            frames_until(&mut app, now, ms);
+        }
+    } else if let Some(ms) = app.args.menu_at
         && app.ui.popup.is_some()
     {
         let start = start_moving(&mut app);
@@ -2697,6 +2919,16 @@ fn shot(mut app: App, path: &Path) -> i32 {
             p.poll_folder();
         }
     }
+    // A note of the library held between the pane's rows (the Manual sort): the drop line
+    // where it would land and the held row's ghost, with the pointer where it was left.
+    if let Some(title) = app.args.notes_drag.clone() {
+        app.compose();
+        app.notes_drag_for_shot(&title);
+        app.compose();
+    }
+    if app.args.notes_closing {
+        app.request_exit();
+    }
     // `--field-menu`: the edit menu of the box that has the keys (the palette's, or the list of
     // slides'), opened by Shift+F10 as a person would, on the box as last drawn.
     if app.args.field_menu {
@@ -2732,11 +2964,25 @@ fn shot(mut app: App, path: &Path) -> i32 {
     } else {
         None
     };
-    // The diagram zoom view, at the size and place the arguments ask for.
-    if let Some(n) = app.args.zoom_diagram {
-        if !app.open_zoom_nth(n) {
+    // The zoom view (a diagram or a picture of the page), at the size and place the
+    // arguments ask for.
+    if app.args.zoom_diagram.is_some() || app.args.zoom_picture.is_some() {
+        if let Some(n) = app.args.zoom_diagram
+            && !app.open_zoom_nth(n)
+        {
             eprintln!("mdview: could not render diagram {n}");
             return 2;
+        }
+        if let Some(n) = app.args.zoom_picture {
+            let Some(picture) = app.ws.nth_picture_hit(n) else {
+                eprintln!("mdview: could not find picture {n}");
+                return 2;
+            };
+            app.open_picture(picture);
+            if app.ui.zoom.is_none() {
+                eprintln!("mdview: could not load picture {n}");
+                return 2;
+            }
         }
         let area = app.zoom_area();
         if let Some(view) = app.ui.zoom.as_mut() {
@@ -2797,20 +3043,24 @@ fn shot(mut app: App, path: &Path) -> i32 {
         app.ws.confirm(text);
         app.compose();
     }
-    // The row to turn is focused first, its page drawn at rest.
+    // The row to turn (or only to focus) is focused first, its page drawn at rest.
     let flip = app.args.flip_setting;
-    if let Some(id) = flip {
-        let focused = (app.ui.settings.as_mut()).is_some_and(|f| f.focus_row(id));
-        if !focused {
-            eprintln!("mdview: no setting {id} to turn in the settings dialog");
-            return 2;
-        }
-        app.full = true;
-        app.compose();
+    if let Err(why) = app.focus_shot_setting() {
+        eprintln!("mdview: {why}");
+        return 2;
     }
     let moving = early.or_else(|| app.args.motion_at.map(|ms| (start_moving(&mut app), ms)));
     if let Some(text) = last_toast {
-        app.ws.confirm(text);
+        let file = || PathBuf::from(text);
+        match app.args.toast_kind.as_deref() {
+            Some("done") => app.ws.confirm_done(text),
+            Some("warn") => app.ws.warn(text),
+            Some("export") => app
+                .ws
+                .set_status_action(text, NoteAction::ShowInFolder(file())),
+            Some("library") => app.ws.set_status_action(text, NoteAction::Open(file())),
+            _ => app.ws.confirm(text),
+        }
     }
     if flip.is_some() {
         app.key_named(KeyName::Space, None);
@@ -2904,6 +3154,52 @@ fn meet(a: Rect, b: Rect) -> Rect {
 /// whole number of device pixels at `scale`, so its text stays on the grid it has at rest.
 fn toast_y(rest: f32, lift: f32, scale: f32) -> f32 {
     rest - (lift * scale).round() / scale
+}
+
+/// How far above the page's bottom a toast stands: the toolkit's room under a toast
+/// (`Bubble::toast`, `Toast::place`), private there.
+const TOAST_BOTTOM: f32 = 28.0;
+
+/// A toast as the window shows it: the toolkit's `overlay::Toast` (its text, and a glyph or a
+/// link), and what its link does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Note {
+    pub toast: Toast,
+    pub action: Option<NoteAction>,
+    /// Text alone: placed and drawn exactly as `Bubble::toast` is.
+    plain: bool,
+}
+
+impl Note {
+    fn of(s: &StatusLine) -> Note {
+        let mut toast = Toast::new(s.text.clone());
+        if let Some(g) = s.glyph {
+            toast = toast.glyph(g);
+        }
+        if let Some(a) = &s.action {
+            toast = toast.action(a.label());
+        }
+        Note {
+            toast,
+            action: s.action.clone(),
+            plain: s.glyph.is_none() && s.action.is_none(),
+        }
+    }
+
+    /// The toast placed at the bottom centre of `page`, `lift` logical px above its place at
+    /// rest, moved by whole device pixels (`toast_y`).
+    fn place(&self, p: &mut Painter, page: Rect, lift: f32, scale: f32) -> RichToast {
+        let (cx, w) = (page.cx(), page.w - 32.0);
+        let rest = page.bottom() - TOAST_BOTTOM;
+        if self.plain {
+            // Text alone draws from its card's rectangle only, so it moves as a bubble did.
+            let mut r = self.toast.place(p, cx, rest, w);
+            r.rect.y = toast_y(r.rect.y, lift, scale);
+            return r;
+        }
+        let up = (lift * scale).round() / scale;
+        self.toast.place(p, cx, rest - up, w)
+    }
 }
 
 /// A shot from here on moves, as a window does, on a clock set by hand: the frame drawn now is
@@ -3089,7 +3385,7 @@ pub fn run() -> i32 {
         return check_update();
     }
     if args.install_update {
-        return mdshared_app::updater::install_and_restart(&updater::APP, &updater::fetch);
+        return mdshared_app::updater::install_and_restart_guarded(&updater::APP, &updater::fetch);
     }
     let explicit = std::env::var_os("MDVIEW_SETTINGS").map(PathBuf::from);
     // A shot never touches the user's session; it may use a scratch one named by MDVIEW_SETTINGS.
@@ -3130,12 +3426,19 @@ pub fn run() -> i32 {
         Some(Ok(s)) => s,
         None => mdview::session::Session::default(),
     };
-    let mut ws = Workspace::from_session(saved, session.clone());
+    // A window reads its files on a worker; a shot reads them in-line, with no loop to wake.
+    let mut ws = match args.shot {
+        None => Workspace::from_session_in_background(saved, session.clone()),
+        Some(_) => Workspace::from_session(saved, session.clone()),
+    };
     if let Some(note) = &no_session_note {
         eprintln!("mdview: {note}");
         ws.set_status(note);
     }
-    stage(started, "workspace (session, file read, parse)");
+    stage(
+        started,
+        "workspace (session; a window's file read starts on a worker)",
+    );
     let mut app = App::new(args, ws, session);
     app.started = started;
     app.setup();
@@ -3188,6 +3491,18 @@ pub fn run() -> i32 {
     let p = proxy.clone();
     app.ws.set_notes_wake(move || {
         let _ = p.send_event(Wake::Notes);
+    });
+    let p = proxy.clone();
+    app.ui.notes.set_times_wake(move || {
+        let _ = p.send_event(Wake::LibraryTimes);
+    });
+    let p = proxy.clone();
+    app.ws.set_note_events(move |event| {
+        let _ = p.send_event(Wake::Note(event));
+    });
+    let p = proxy.clone();
+    app.ws.set_load_wake(move || {
+        let _ = p.send_event(Wake::Loaded);
     });
     // Animated images play only in a window: `--shot` renders above never get here.
     let p = proxy.clone();

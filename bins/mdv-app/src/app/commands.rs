@@ -108,7 +108,7 @@ impl App {
                 }
             }
             Hit::WinMax => self.toggle_maximized(),
-            Hit::WinClose => self.exit = true,
+            Hit::WinClose => self.request_exit(),
             Hit::NewTab => self.command(C::OpenFiles),
             Hit::CopyCode => self.copy_code_under_pointer(),
             Hit::LeaveFocus => self.command(C::FocusMode),
@@ -160,6 +160,7 @@ impl App {
             Hit::FilesFolder | Hit::FilesOpenFolder => self.command(C::OpenFolder),
             Hit::PaneFace(face) => self.pane_face(face),
             Hit::NotesRow(i) => self.notes_row(i),
+            Hit::NotesSort => self.notes_sort_menu(),
             Hit::NotesRefresh => self.notes_refresh(),
             Hit::OutlineRow(i) => {
                 self.ui.outline_focus = Some(i);
@@ -244,6 +245,7 @@ impl App {
             Act::Cmd(id) => self.command(id),
             Act::TabCmd(id, i) => self.tab_command(id, i),
             Act::LibraryPut(i) => self.library_put_in(i),
+            Act::NotesSort(s) => self.notes_choose_sort(s),
             Act::Recent(path) => {
                 let _ = self.ws.open_recent(&path);
             }
@@ -258,12 +260,12 @@ impl App {
                     .strip_prefix(crate::workspace::WIKI_SCHEME)
                     .unwrap_or(&dest);
                 if platform::set_clipboard_text(dest) {
-                    self.ws.confirm("Link address copied");
+                    self.ws.confirm_done("Link address copied");
                 }
             }
             Act::CopySource(kind, text) => {
                 if platform::set_clipboard_text(&text) {
-                    self.ws.confirm(match kind {
+                    self.ws.confirm_done(match kind {
                         SourceKind::Formula => "Formula source copied",
                         SourceKind::Diagram => "Diagram source copied",
                     });
@@ -326,7 +328,7 @@ impl App {
         match self.ws.code_in_reach() {
             Some(text) => {
                 if crate::codebtn::to_clipboard(&text) {
-                    self.ws.confirm("Code copied");
+                    self.ws.confirm_done("Code copied");
                 }
             }
             None => self.ws.set_status("No code block in view"),
@@ -341,7 +343,7 @@ impl App {
                 .is_some_and(|html| platform::set_clipboard_html(&html, &text))
                 || platform::set_clipboard_text(&text))
         {
-            self.ws.confirm("Copied");
+            self.ws.confirm_done("Copied");
         }
     }
 
@@ -350,7 +352,7 @@ impl App {
         match self.ws.selected_markdown() {
             Ok(text) => {
                 if crate::codebtn::to_clipboard(&text) {
-                    self.ws.confirm("Copied");
+                    self.ws.confirm_done("Copied");
                 }
             }
             Err(message) => self.ws.set_status(message),
@@ -404,7 +406,7 @@ impl App {
             }
             C::CopyFilePath => {
                 if platform::set_clipboard_text(&path.display().to_string()) {
-                    self.ws.confirm("File path copied");
+                    self.ws.confirm_done("File path copied");
                 }
             }
             C::ShowInFileManager => {
@@ -435,8 +437,13 @@ impl App {
 
     /// Where a popup hangs: below its bar button, or below "⋯" when the button is hidden.
     pub(super) fn popup_anchor(&self, kind: PopupKind) -> (f32, f32, bool) {
-        let below =
-            |r: Rect, right: bool| (if right { r.right() } else { r.x }, r.bottom() + 4.0, right);
+        let below = |r: Rect, right: bool| {
+            (
+                if right { r.right() } else { r.x },
+                r.bottom() + crate::ui::MENU_GAP,
+                right,
+            )
+        };
         match kind {
             PopupKind::Recent => {
                 if let Some(r) = self.hit_rect(Hit::Bar(BarItem::Recent)) {
@@ -483,7 +490,7 @@ impl App {
         if self.mods.alt {
             popup.show_access();
         }
-        self.ui.popup = Some(popup);
+        self.show_popup(popup);
         self.ui.tips.hide();
     }
 
@@ -508,6 +515,7 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
+        self.picture_click = None;
         self.ui.popup = None;
         self.ui.tips.hide();
         self.ui.find_focused = false;
@@ -536,15 +544,31 @@ impl App {
         self.show_zoom(image);
     }
 
+    /// Opens a picture of the page at a reading size, over the whole window: the click on
+    /// a picture, whatever box the page drew it in. A remote picture that has not arrived,
+    /// or one the store let go of, says so instead.
+    pub(super) fn open_picture(&mut self, picture: mdview_render::ImageHit) {
+        let Some(image) = self.ws.image_pixels(picture.id) else {
+            self.ws.set_status("The picture could not be loaded");
+            self.redraw();
+            return;
+        };
+        self.show_zoom(image);
+    }
+
+    pub(super) fn zoom_origin(&self) -> Option<crate::zoom::Origin> {
+        self.ws.active_tab().map(|t| crate::zoom::Origin {
+            tab: t.path().to_path_buf(),
+            revision: t.revision(),
+            dark: self.ws.theme().name == mdview_render::DARK.name,
+        })
+    }
+
     /// The zoom view with a raster already in hand.
     pub(super) fn show_zoom(&mut self, image: Rc<mdview_render::DecodedImage>) {
         let area = self.zoom_area();
         let mut view = crate::zoom::ZoomView::open(image, area, self.scale);
-        view.origin = self.ws.active_tab().map(|t| crate::zoom::Origin {
-            tab: t.path().to_path_buf(),
-            revision: t.revision(),
-            dark: self.pal.dark,
-        });
+        view.origin = self.zoom_origin();
         self.ui.zoom = Some(view);
         self.ui.popup = None;
         self.ui.tips.hide();
@@ -619,6 +643,7 @@ impl App {
     }
 
     pub(super) fn command(&mut self, id: C) {
+        self.picture_click = None;
         match id {
             #[cfg(windows)]
             C::OpenFiles => {
@@ -682,7 +707,7 @@ impl App {
             C::CloseAllTabs => {
                 self.ws.close_all();
             }
-            C::Exit => self.exit = true,
+            C::Exit => self.request_exit(),
             C::Find => {
                 self.ui.find_focused = true;
                 self.ui.find.select_all();
@@ -880,8 +905,13 @@ impl App {
         true
     }
 
-    /// Escape peels one layer: a menu, a dialog, the find box, focus mode, the find, the selection.
+    /// Escape peels one layer: the held row of the Notes face, a menu, a dialog, the find box,
+    /// focus mode, the find, the selection.
     pub(super) fn escape(&mut self) {
+        // A held row is put back where it was taken: the drop is never made.
+        if self.ui.notes_drag.cancel().is_some() {
+            return;
+        }
         if self.ui.popup.take().is_some() {
             return;
         }
@@ -960,6 +990,8 @@ impl App {
                     self.editor_asked(request.path.clone(), None);
                 }
                 if opened && let Some(at) = SourcePlace::of(request) {
+                    self.picture_click = None;
+                    self.ws.cancel_picture_activation();
                     self.ws.scroll_to_line(at);
                 }
             }
@@ -967,7 +999,15 @@ impl App {
         if let Some(request) = follow
             && let Some(at) = SourcePlace::of(request)
         {
-            self.ws.follow(&request.path, at);
+            let moved = self.ws.follow(&request.path, at);
+            if moved
+                || (self.picture_click.is_some()
+                    && self.ws.active_tab().is_some_and(|tab| {
+                        mdshared_app::paths::same_path(tab.path(), &request.path)
+                    }))
+            {
+                self.picture_click = None;
+            }
         }
         if let Some(request) = requests.iter().rev().find(|r| r.place.is_some())
             && let Some(rect) = request.place
@@ -1213,7 +1253,24 @@ impl App {
             Wake::Images => {
                 self.ws.remote_completed();
             }
+            Wake::Loaded => {
+                self.ws.take_loads();
+            }
             Wake::Library(found) => self.library_found(found),
+            Wake::LibraryTimes => {
+                // The notes' times arrived: the rows follow them and the ages are theirs.
+                if self.ui.notes.take_times() {
+                    self.redraw();
+                }
+            }
+            Wake::LibraryLogged(dir) => self.ui.notes.logged_open(&dir),
+            Wake::LibraryLog(why) => self.library_refusal(&why),
+            Wake::LibraryLogDrained => self.open_log_draining = false,
+            Wake::LibraryWritten(result) => self.library_written(result),
+            Wake::Note(event) => match event {
+                crate::workspace::NoteEvent::Opened(path) => self.note_opened(&path),
+                crate::workspace::NoteEvent::Saved(path) => self.ui.notes.saved(&path),
+            },
             Wake::FolderSearch => {
                 if self.ui.palette.as_mut().is_some_and(|p| p.poll_folder()) {
                     self.modal_changed();
@@ -1249,6 +1306,7 @@ impl App {
             Wake::Update(updater::Event::Installed(result)) => {
                 self.ws.update_finished(result);
             }
+            Wake::Installed(result) => self.ws.update_finished_guarded(result),
             Wake::Export(progress) => self.export_progress(progress),
             #[cfg(not(windows))]
             Wake::Dialog(answer) => {
@@ -1287,13 +1345,17 @@ impl App {
         if self.session.is_none() {
             return;
         }
-        let Some(files) = updater::installed_files() else {
+        let Some(session) = self.update_session() else {
             return;
         };
         let due = self.ws.update_check_due(unix_now());
         let proxy = self.proxy.clone();
         spawn_updater(move || {
-            updater::clean_up(&files);
+            // Under the installation's lock; a copy whose installation is busy or changed
+            // leaves the leftovers to the next launch.
+            if let Ok(session) = &session {
+                session.clean_up();
+            }
             if due && let Some(proxy) = proxy {
                 let result = updater::check(&updater::fetch);
                 let _ = proxy.send_event(Wake::Update(updater::Event::Checked {
@@ -1321,27 +1383,48 @@ impl App {
     pub(super) fn restart_into_update(&mut self) {
         if let Some(target) = self.ws.update_relaunch_target() {
             self.restart = Some(target);
-            self.exit = true;
+            self.request_exit();
         }
     }
 
-    /// Downloads and swaps in the version that was offered, on its own thread.
+    /// The updater's session for this process, made the first time it is asked for (at launch
+    /// for a window with a session) and kept: an update installs only over the installation
+    /// this process started from. `None` for a copy that cannot update itself.
+    pub(super) fn update_session(
+        &mut self,
+    ) -> Option<Result<updater::Guarded, updater::InstallError>> {
+        if self.update_session.is_none() {
+            self.update_session = updater::session();
+        }
+        self.update_session.clone()
+    }
+
+    /// Downloads and swaps in the version that was offered, on the updater's thread, through
+    /// the guarded session (one installation at a time, and only over the installation this
+    /// process started from); its answer comes back as `Wake::Installed`.
     pub(super) fn install_update(&mut self) {
         let (Some(files), Some(proxy)) = (updater::installed_files(), self.proxy.clone()) else {
+            self.ws.set_status(updater::NOT_INSTALLED);
+            return;
+        };
+        let Some(session) = self.update_session() else {
             self.ws.set_status(updater::NOT_INSTALLED);
             return;
         };
         let Some(offer) = self.ws.update_begin() else {
             return;
         };
+        let session = match session {
+            Ok(session) => session,
+            Err(e) => {
+                self.ws.update_finished_guarded(Err(e));
+                return;
+            }
+        };
         self.ws
             .update_set_relaunch(mdshared_app::relaunch::target(Some(&files)));
-        spawn_updater(move || {
-            let result = updater::install(&offer, &files, &updater::fetch);
-            if result.is_ok() {
-                updater::record_version(&offer.version);
-            }
-            let _ = proxy.send_event(Wake::Update(updater::Event::Installed(result)));
+        session.spawn_install(offer, updater::fetch, move |result| {
+            let _ = proxy.send_event(Wake::Installed(result));
         });
     }
 
@@ -1370,6 +1453,21 @@ impl App {
     pub(super) fn timers(&mut self, now: Instant) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        if let Some(until) = self.library_exit_notice_until.filter(|&until| until > now) {
+            at(until);
+        }
+        if let Some((_, due, _)) = &self.picture_click {
+            if now < *due {
+                at(*due);
+            } else if let Some((image, _, origin)) = self.picture_click.take()
+                && self.zoom_origin().as_ref() == Some(&origin)
+                && !self.ui.modal()
+                && self.ui.popup.is_none()
+                && !self.presenting()
+            {
+                self.open_picture(image);
+            }
+        }
         // Caret blink, only while the find box or the palette has focus.
         if (self.ui.find_focused || self.ui.palette.is_some()) && self.window_focused() {
             if let Some(period) = platform::caret_blink_time() {
@@ -1467,6 +1565,18 @@ impl App {
                 self.wants_frame = true;
             }
             if let Some(d) = self.ui.present.as_ref().and_then(|s| s.overview_deadline()) {
+                at(d);
+            }
+        }
+        // A scrollbar's track held: it pages on (200 ms, then every 50 ms).
+        for target in crate::ui::BarPointers::ALL {
+            let Some(due) = self.bar_ptrs.get(target).deadline() else {
+                continue;
+            };
+            if now >= due {
+                self.bar_tick(target, now);
+            }
+            if let Some(d) = self.bar_ptrs.get(target).deadline() {
                 at(d);
             }
         }
@@ -1598,6 +1708,10 @@ impl App {
     }
 
     pub(super) fn autoscroll(&mut self) {
+        if !self.ws.is_pressing() {
+            self.ui.drag = None;
+            return;
+        }
         let (x, y) = self.ui.mouse;
         let vr = page::viewport_bars(&self.ws, self.areas.page, self.bars);
         let beyond = if y < vr.y {
@@ -1669,7 +1783,7 @@ impl App {
                 avg(|t| t.copy),
                 avg(|t| t.present),
             );
-            self.exit = true;
+            self.request_exit();
             return;
         }
         self.steps = Some(n - 1);

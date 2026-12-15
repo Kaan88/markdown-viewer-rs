@@ -136,6 +136,10 @@ impl Show {
         }
         #[cfg(test)]
         crate::test_engine::require_engine();
+        // The slide's page draws as the reading page does: a wide picture in a list item
+        // draws no wider than the item's text, at most 400 px.
+        let mut renderer = DocumentRenderer::new();
+        renderer.set_list_picture_cap(true);
         Some(Show {
             tab,
             revision,
@@ -143,7 +147,7 @@ impl Show {
             index: 0,
             scroll: 0.0,
             base_dir,
-            renderer: DocumentRenderer::new(),
+            renderer,
             parsed: None,
             laid: None,
             generation: 0,

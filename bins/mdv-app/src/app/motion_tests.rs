@@ -175,6 +175,54 @@ fn menu_hover_fade_at(scale: f32) {
 }
 
 #[test]
+fn pointer_hover_in_frosted_menus_fades_without_a_line() {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        for scale in [1.0, 1.5] {
+            for kind in [PopupKind::Main, PopupKind::Recent, PopupKind::Page] {
+                let mut a = app(&["showcase.md", "tables.md"]);
+                a.ws.set_theme_choice(theme);
+                at_scale(&mut a, scale);
+                if kind == PopupKind::Page {
+                    let page = a.areas.page;
+                    a.ui.mouse = (page.x + page.w * 0.3, page.y + 160.0);
+                    a.right_press();
+                } else {
+                    a.open_popup(kind);
+                }
+                let start = start_moving(&mut a);
+                frames_until(&mut a, start, 160);
+
+                let menu = a.ui.popup.as_ref().unwrap().root();
+                assert!(menu.glass().is_some());
+                let i = menu.items.iter().position(|item| item.enabled).unwrap();
+                let row = menu.row_rect(i);
+                let x = (row.cx() * scale).round() as usize;
+                let y = (row.bottom() * scale).round() as usize;
+                let stroke = |a: &App, y: usize| -> [u8; 4] {
+                    let from = (y * a.screen.width as usize + x) * 4;
+                    a.screen.pixels[from..from + 4].try_into().unwrap()
+                };
+                let cue = |a: &App| [stroke(a, y - 3), stroke(a, y - 2)];
+                let idle = a.screen.pixels.clone();
+                a.pointer_moved(row.x + 24.0, row.cy());
+                a.compose();
+                assert_eq!(a.ui.popup.as_ref().unwrap().root().hover, Some(i));
+                assert!(a.anim_due.is_some(), "{kind:?}: the fill still animates");
+                for _ in 0..10 {
+                    step(&mut a, FRAME);
+                    assert_ne!(
+                        cue(&a),
+                        [[0, 0, 0, 255], [255; 4]],
+                        "{kind:?}, {theme:?} at {scale}: pointer hover drew the contrast line"
+                    );
+                }
+                assert_ne!(a.screen.pixels, idle, "{kind:?}: the row is lit");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_title_rows_hover_shows_at_once_with_motion_off() {
     title_hover_at_once(Hit::NewTab);
     // macOS owns its caption buttons; mdview never paints their hover.
@@ -697,7 +745,7 @@ fn settle(a: &mut App) -> usize {
 /// This frame's toasts: text, presence and lift, the bottom one first.
 fn toasts(a: &App) -> Vec<(String, f32, f32)> {
     (a.toast_frame.iter())
-        .map(|(_, text, t, lift)| (text.clone(), *t, *lift))
+        .map(|(_, note, t, lift)| (note.toast.text().to_string(), *t, *lift))
         .collect()
 }
 

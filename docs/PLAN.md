@@ -52,6 +52,19 @@ Project folder: `/home/kaan/markdown_viewer` (empty, not yet a git repo). Repo: 
 
 ## Architecture
 
+### Notes library writes (current winit shell)
+
+The window captures a drag's source row and drop anchor, or the requested sort or add.
+The library worker composes and writes the edits. Single-group drags take the library
+guard for the read through publication and join the toolkit's target coordination. A
+cross-group drag gives the toolkit both reviewed group bodies and their BOM flags. The
+toolkit compares them under the shared guard and publishes the destination first.
+The window applies the returned order or refreshes the notes rows on completion.
+
+Busy writes get one attempt every 50 ms for up to 750 ms on the worker. A cross-group
+move that already published its destination is reported immediately and both groups
+are reloaded. The viewer can edit a library listing without moving the note on disk.
+
 ```
 crates/
   core/          files, session, recents, watcher, doc model, HTML mapping, autolink, find, Command table

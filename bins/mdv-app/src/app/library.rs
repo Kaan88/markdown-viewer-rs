@@ -1,10 +1,90 @@
-//! The notes library in the window: the Notes face's clicks, and "Add this file to the notes
-//! library…" (the viewer's one write to it; see `crate::notes`).
+//! The notes library in the window, with writes dispatched to a worker.
 
 use super::*;
 use crate::menu::{Item, Menu};
-use crate::notes::{MISSING, Pending};
-use crate::ui::{Act, DialogKind, Popup, PopupKind};
+use crate::notes::{LIBRARY_BUSY, LibraryWrite, MISSING, Pending, WriteError, Written};
+use crate::ui::{Act, DialogKind, Hit, Popup, PopupKind};
+use mdshared_app::library::order::Sort;
+use mdshared_app::library::tree;
+use std::io;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, SystemTime};
+
+#[cfg(test)]
+type OpenLogPause = (mpsc::Sender<()>, mpsc::Receiver<()>);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static REFUSE_OPEN_LOG_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static PAUSE_NEXT_OPEN_LOG: std::cell::RefCell<Option<OpenLogPause>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) type LibraryIo = Arc<Mutex<()>>;
+
+pub(super) struct OpenLog {
+    dir: PathBuf,
+    path: PathBuf,
+    listed: Option<PathBuf>,
+    when: SystemTime,
+    proxy: Option<LoopProxy>,
+    #[cfg(test)]
+    pause: Option<OpenLogPause>,
+}
+
+pub(super) enum OpenLogWork {
+    Open(OpenLog),
+    Drain(LoopProxy),
+}
+
+impl OpenLog {
+    fn write(self, io: &LibraryIo) -> Option<Wake> {
+        #[cfg(test)]
+        if let Some((entered, resume)) = self.pause {
+            let _ = entered.send(());
+            let _ = resume.recv_timeout(Duration::from_secs(5));
+        }
+        let note = match self.listed {
+            Some(note) => note,
+            None => {
+                let library = mdshared_app::library::read(&self.dir);
+                tree::listing(&library, &self.path)?.1.path.clone()
+            }
+        };
+        let logged = retry_busy(
+            || {
+                let _local = io.lock().unwrap_or_else(|e| e.into_inner());
+                mdshared_app::library::times::record_open_coordinated(&self.dir, &note, self.when)
+            },
+            |e| e.kind() == io::ErrorKind::WouldBlock,
+        );
+        Some(match logged {
+            Ok(()) => Wake::LibraryLogged(self.dir),
+            Err(why) => Wake::LibraryLog(crate::notes::open_not_logged(&why)),
+        })
+    }
+}
+
+/// How many opens wait for the library to be looked for; a launch names a few files.
+const OPENS_KEPT: usize = 64;
+
+fn spawn_library_work(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("mdview-library-write".into())
+        .spawn(work)
+        .map(drop)
+}
+
+/// A competing write usually needs only a few milliseconds. Wait on the worker for up to
+/// 750 ms, with a bounded number of attempts. No library or target guard is held while waiting.
+fn retry_busy<T, E>(write: impl Fn() -> Result<T, E>, busy: impl Fn(&E) -> bool) -> Result<T, E> {
+    for _ in 0..15 {
+        match write() {
+            Err(e) if busy(&e) => std::thread::sleep(Duration::from_millis(50)),
+            result => return result,
+        }
+    }
+    write()
+}
 
 impl App {
     /// Looks for the notes library on a helper thread: mdedit's settings file is read and the
@@ -38,7 +118,16 @@ impl App {
             eprintln!("mdview: notes library looked for at {ms:.1} ms: {found:?}");
         }
         self.ui.notes.found(found);
-        self.ws.set_library_offered(self.ui.notes.available);
+        self.ws
+            .set_library_offered(self.ui.notes.available && !self.exit);
+        // The opens that came before the answer (the files of the launch) are logged now.
+        self.library_looked = true;
+        for (path, when) in std::mem::take(&mut self.opens_waiting) {
+            self.log_open(&path, when);
+        }
+        if self.exit {
+            self.drain_open_log();
+        }
         if self.args.notes_face {
             self.ui.notes.show(true);
         }
@@ -76,8 +165,212 @@ impl App {
         self.ui.notes.load();
     }
 
+    /// A tab opened `path`: when the library lists it, its open goes in the log of the
+    /// library's folder (`opened.ini`, shared with mdedit). Only a successful write refreshes
+    /// the "Last opened" sort. The log is written on a worker: it reads, writes and
+    /// fsyncs (4 to 5 ms), and an open needs none of that on the window's thread. A file the
+    /// library does not list writes nothing, so the log holds only notes. A log that cannot
+    /// be written — its file is not the library apps' own (the toolkit's F17: it is left as
+    /// it is, not replaced), or the folder refused — comes back as [`Wake::LibraryLog`] and
+    /// the strip says so; the open itself stands.
+    ///
+    /// The open is logged whether or not the Notes face was ever shown: a library not read
+    /// in this window yet is read on the worker, for its listing alone. An open that comes
+    /// before the library has been looked for (a file of the launch) waits for the answer.
+    pub(super) fn note_opened(&mut self, path: &Path) {
+        if !self.exit {
+            self.log_open(path, SystemTime::now());
+        }
+    }
+
+    fn log_open(&mut self, path: &Path, now: SystemTime) {
+        // The note as the library read here lists it; `None` when it was not read yet.
+        let (dir, listed) = match self.ui.notes.library() {
+            Some(library) => match tree::listing(library, path) {
+                Some((_, entry)) => (library.dir.clone(), Some(entry.path.clone())),
+                None => return,
+            },
+            None => match self.ui.notes.dir.clone() {
+                Some(dir) => (dir, None),
+                None => {
+                    if !self.library_looked && self.opens_waiting.len() < OPENS_KEPT {
+                        self.opens_waiting.push((path.to_path_buf(), now));
+                    }
+                    return;
+                }
+            },
+        };
+        if let Err(why) = self.queue_open_log(OpenLog {
+            dir,
+            path: path.to_path_buf(),
+            listed,
+            when: now,
+            proxy: self.proxy.clone(),
+            #[cfg(test)]
+            pause: PAUSE_NEXT_OPEN_LOG.with(|pause| pause.borrow_mut().take()),
+        }) {
+            self.library_refusal(&crate::notes::open_not_logged(&why));
+        }
+    }
+
+    fn library_io(&mut self) -> LibraryIo {
+        self.library_io.get_or_insert_with(Default::default).clone()
+    }
+
+    /// A single worker drains opens in order. Waiting for work or for a local library edit
+    /// uses none of an open's attempts to acquire the cross-process lock.
+    fn queue_open_log(&mut self, open: OpenLog) -> io::Result<()> {
+        let work = OpenLogWork::Open(open);
+        let work = if let Some(queue) = &self.open_log {
+            match queue.send(work) {
+                Ok(()) => return Ok(()),
+                Err(stopped) => stopped.0,
+            }
+        } else {
+            work
+        };
+        self.open_log = None;
+        #[cfg(test)]
+        if REFUSE_OPEN_LOG_START.with(|refuse| refuse.replace(false)) {
+            return Err(io::Error::other("test refused the thread"));
+        }
+        let io = self.library_io();
+        let (queue, pending) = mpsc::channel();
+        spawn_library_work(move || {
+            for work in std::iter::once(work).chain(pending) {
+                match work {
+                    OpenLogWork::Open(mut open) => {
+                        let proxy = open.proxy.take();
+                        if let Some(wake) = open.write(&io)
+                            && let Some(proxy) = proxy
+                        {
+                            proxy.send_event(wake);
+                        }
+                    }
+                    OpenLogWork::Drain(proxy) => {
+                        proxy.send_event(Wake::LibraryLogDrained);
+                        break;
+                    }
+                }
+            }
+        })?;
+        self.open_log = Some(queue);
+        Ok(())
+    }
+
+    /// Stop accepting writes now and let the worker finish the history already in its queue.
+    /// If the library lookup is still pending, its answer will queue the accepted startup opens
+    /// before asking the worker to drain.
+    pub(super) fn request_exit(&mut self) {
+        if self.exit {
+            return;
+        }
+        self.exit = true;
+        self.disable_library_edits();
+        if self.opens_waiting.is_empty() {
+            self.drain_open_log();
+        }
+    }
+
+    fn drain_open_log(&mut self) {
+        if let Some(queue) = self.open_log.take()
+            && let Some(proxy) = self.proxy.clone()
+        {
+            self.open_log_draining = queue.send(OpenLogWork::Drain(proxy)).is_ok();
+        }
+    }
+
+    fn disable_library_edits(&mut self) {
+        self.ui.notes.disable_edits();
+        self.ui.notes_drag.cancel();
+        self.ws.set_library_offered(false);
+        self.ui.popup = None;
+        if self.ui.palette.is_some() {
+            self.close_palette();
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::AddToLibrary)
+        {
+            self.close_dialog();
+        }
+        self.redraw();
+    }
+
+    /// Put each refusal in the toast stack as it arrives. More than one can arrive
+    /// between frames, so the latest workspace status alone cannot drive this stack.
+    pub(super) fn library_refusal(&mut self, why: &str) {
+        self.ws.warn(why);
+        if let (Some(line), Some(until)) =
+            (self.ws.status_line().cloned(), self.ws.status_expires())
+        {
+            // Each refusal describes a separate attempted write, even if the text matches.
+            self.toasts.push(Note::of(&line), Some(until));
+            self.toast_seen = Some(line);
+            if self.exit {
+                self.library_exit_notice_until = Some(until);
+            }
+        }
+        self.redraw();
+    }
+
+    /// The sort button in the Notes face's head: the menu of sorts under it, a tick on the one
+    /// the library is in (`Sort::ALL` by its label; the words are the toolkit's, and mdview's
+    /// only language is English).
+    pub(super) fn notes_sort_menu(&mut self) {
+        if self.exit {
+            return;
+        }
+        let Some(b) = self.hit_rect(Hit::NotesSort) else {
+            return;
+        };
+        let sort = self.ui.notes.sort();
+        let items: Vec<Item<Act>> = Sort::ALL
+            .iter()
+            .map(|&s| Item::new(Act::NotesSort(s), s.label()).checked(s == sort))
+            .collect();
+        let menu = Menu::new(items, b.right(), b.bottom() + crate::ui::MENU_GAP, true);
+        self.show_popup(Popup::new(PopupKind::NotesSort, menu));
+        self.ui.tips.hide();
+    }
+
+    /// A sort was picked: it is kept in the library's `library.ini` and the rows are built
+    /// again in it.
+    pub(super) fn notes_choose_sort(&mut self, sort: Sort) {
+        if self.exit {
+            return;
+        }
+        if self.library_writing {
+            self.library_refusal(LIBRARY_BUSY);
+        } else if let Some(write) = self.ui.notes.sort_write(sort) {
+            self.start_library_write(write);
+        }
+    }
+
+    /// The drop of the held note or group between the pane's rows: the group files are
+    /// rewritten through the toolkit's writers, `library.ini` gets the group's place, and a
+    /// refusal (a file that is not UTF-8 text, one that changed under the pane) is said in the
+    /// status strip.
+    pub(super) fn notes_apply_drop(
+        &mut self,
+        held: crate::notes::Held,
+        place: mdshared_ui::dnd::Place,
+    ) {
+        if self.exit {
+            return;
+        }
+        if let Some(write) = self.ui.notes.drop_write(&held, place.index()) {
+            self.start_library_write(write);
+        }
+    }
+
     /// "Add this file to the notes library…" for the tab at `index`.
     pub(super) fn library_add(&mut self, index: usize) {
+        if self.exit {
+            return;
+        }
         let Some(tab) = self.ws.tab(index) else {
             return;
         };
@@ -125,6 +418,9 @@ impl App {
 
     /// A group was picked in the menu of groups.
     pub(super) fn library_put_in(&mut self, i: usize) {
+        if self.exit {
+            return;
+        }
         let Some(p) = self.ui.notes.pending.take() else {
             return;
         };
@@ -151,16 +447,72 @@ impl App {
 
     /// Writes the file that waited for the answer.
     pub(super) fn library_write(&mut self) {
+        if self.exit {
+            return;
+        }
         let Some(p) = self.ui.notes.pending.take() else {
             return;
         };
-        match self.ui.notes.put(&p.file, &p.note) {
-            Ok((title, group)) => {
-                self.ws.set_library_ok();
-                self.ws.set_status(&crate::notes::added(&title, &group));
-            }
-            Err(why) => self.ws.set_status(&why),
+        if let Some(write) = self.ui.notes.put_write(p.file, p.note) {
+            self.start_library_write(write);
+        } else {
+            self.library_refusal(crate::notes::NO_LIBRARY);
         }
+    }
+
+    fn start_library_write(&mut self, write: LibraryWrite) {
+        if self.exit {
+            return;
+        }
+        if self.library_writing {
+            self.library_refusal(LIBRARY_BUSY);
+            return;
+        }
+        let Some(proxy) = self.proxy.clone() else {
+            // The inline harness has no event loop. It takes one nonblocking attempt.
+            self.library_written(write());
+            return;
+        };
+        self.library_writing = true;
+        let io = self.library_io();
+        if let Err(why) = spawn_library_work(move || {
+            let result = retry_busy(
+                || {
+                    let _local = io.lock().unwrap_or_else(|e| e.into_inner());
+                    write()
+                },
+                |e| matches!(e, WriteError::Busy),
+            );
+            proxy.send_event(Wake::LibraryWritten(result));
+        }) {
+            self.library_written(Err(WriteError::Refused(format!(
+                "The library write could not start: {why}"
+            ))));
+        }
+    }
+
+    pub(super) fn library_written(&mut self, result: Result<Written, WriteError>) {
+        self.library_writing = false;
+        match result {
+            Ok(Written::Unchanged) => {}
+            Ok(Written::Sort(order)) => self.ui.notes.show_written_sort(order),
+            Ok(Written::Reload) => self.ui.notes.load(),
+            Ok(Written::Added { file, title }) => {
+                self.ui.notes.load();
+                let group = self.ui.notes.added_group(&file);
+                self.ws.set_library_ok();
+                self.ws.set_status_action(
+                    &crate::notes::added(&title, &group),
+                    NoteAction::Open(file),
+                );
+            }
+            Ok(Written::DestinationOnly(why)) => {
+                self.ui.notes.load();
+                self.library_refusal(&why);
+            }
+            Err(why) => self.library_refusal(why.message()),
+        }
+        self.redraw();
     }
 
     /// The menu of groups, under the pointer.
@@ -174,7 +526,7 @@ impl App {
             })
             .collect();
         let menu = Menu::new(items, x.max(8.0), y.max(8.0), false);
-        self.ui.popup = Some(Popup::new(PopupKind::Library, menu));
+        self.show_popup(Popup::new(PopupKind::Library, menu));
         self.ui.tips.hide();
     }
 
@@ -191,5 +543,38 @@ impl App {
             self.ui.mouse = (r.x + 30.0, r.bottom() + 6.0);
         }
         self.library_add_for_shot();
+    }
+
+    /// For a shot: the menu of sorts under the head's button.
+    pub(super) fn notes_sort_for_shot(&mut self) {
+        if let Some(r) = self.hit_rect(Hit::NotesSort) {
+            self.ui.mouse = (r.cx(), r.cy());
+        }
+        self.notes_sort_menu();
+    }
+
+    /// For a shot: the row of `title` held between the pane's rows (Manual sort), lifted one
+    /// row with the pointer in the row above's top half, and there it stays: the drop line and
+    /// the held row's ghost are what the shot shows.
+    pub(super) fn notes_drag_for_shot(&mut self, title: &str) {
+        let Some(i) = self
+            .ui
+            .notes
+            .rows
+            .iter()
+            .position(|r| r.label == title)
+            .filter(|&i| self.ui.notes.can_drag(i))
+        else {
+            eprintln!("mdview: no note {title} to hold in the Manual sort");
+            return;
+        };
+        let Some(from) = self.hit_rect(Hit::NotesRow(i)) else {
+            return;
+        };
+        // The press on the row, then the pointer one row up, in its top half: a place before
+        // the row above (the pitch is 30 px, its top half 15, the threshold 4).
+        self.ui.mouse = (from.cx(), from.cy());
+        self.left_press();
+        self.pointer_moved(from.cx(), from.cy() - 44.0);
     }
 }

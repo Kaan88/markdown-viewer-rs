@@ -11,17 +11,734 @@ that last changed this file is the state it describes; check `git log --oneline 
 
 ---
 
-## Release 1.3.0 (2026-11-30, being prepared, not released)
+## Release 1.4.1 (2026-12-14, released)
+
+mdview 1.4.1 was released as [v1.4.1](https://github.com/Kaan88/markdown-viewer-rs/releases/tag/v1.4.1)
+at `c94ddda`, with toolkit `0588e518` (markdown-shared-rs #389), alongside mdedit 1.8.1.
+It holds #30: the ⋯ More, Recent and Notes sort menus hang from their buttons as one shape,
+and frosted menus no longer show a line under the hovered row. See [release notes](release-notes/1.4.1.md).
+
+The [release run 49280222243](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49280222243)
+was green in meta, Windows, Linux, both macOS architectures and publish. The
+[push CI run 49249854800](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49249854800)
+for `c94ddda` was green on Windows, Linux and macOS x86_64; its macOS aarch64 job was
+cancelled by the runner after 100 minutes without a failing test. The
+[pull-request CI run 49249864267](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49249864267)
+of the same commit was green on Linux, Windows and macOS aarch64. `mac-look` was green.
+
+The live release is neither a draft nor a pre-release and has 15 assets. The latest-download
+`mdview-update.txt`, `mdview-update-macos.txt` and `hub.txt` name 1.4.1; the notes file
+`mdview-1.4.1-release-notes.md` exists. All eight files named by the manifests downloaded with
+matching SHA-256 hashes. The published `mdview.exe --check-update` said "nothing newer";
+the 1.4.0 executable said "mdview 1.4.1 is available".
+
+Not verified: the Windows installer, an installed copy updating itself, and Mac and Linux files
+on a desktop.
+
+## Release 1.4.0 (2026-12-14, released)
+
+mdview 1.4.0 was released as [v1.4.0](https://github.com/Kaan88/markdown-viewer-rs/releases/tag/v1.4.0)
+at `6666045`, with toolkit `6f5532b2` (markdown-shared-rs #387), alongside mdedit 1.8.0.
+The [release run 49202088694](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49202088694)
+was green in meta, Windows, Linux, both macOS architectures and publish. The
+[main CI run 49191349403](https://github.com/Kaan88/markdown-viewer-rs/actions/runs/49191349403)
+for `6666045` and `mac-look` were green. See [release notes](release-notes/1.4.0.md).
+
+The live release is neither a draft nor a pre-release and has 15 assets, as did 1.3.0.
+The latest-download `mdview-update.txt`, `mdview-update-macos.txt` and `hub.txt` name 1.4.0
+and contain the note line; the notes file named by `hub.txt` exists. All eight files named by
+the manifests downloaded with matching SHA-256 hashes. The published `mdview.exe --check-update`
+said "nothing newer"; the 1.3.0 executable said "mdview 1.4.0 is available".
+
+Not verified: the Windows installer, an installed copy updating itself, Mac and Linux files on
+a desktop, both apps contending in real windows, and first frame on a quiet machine.
+
+## Shared library writes and picture checks at toolkit pin `6f5532b2` (2026-12-14)
+
+The app and benchmark manifests and lockfile now use
+`6f5532b2e861c60eed3875d42ce890103a5607ea` from toolkit PR #387. The range from `9d016e82`
+adds no deprecation affecting mdview. Theme styles remain optional. mdview uses its existing
+theme while inheriting the shared painter, picture-decoding and preview-server fixes.
+
+Library drags, sort changes and adds use the library's coordinated writers on a worker.
+Closing disables library edits and dismisses any open add confirmation. The window keeps
+processing events until accepted edits finish and the history worker has drained the
+opens it accepted. A refusal or partial result keeps its usual time on screen before
+exit. Choosing a sort while a write is pending shows the busy warning, even if that
+sort is still selected. Opens queue on one worker, keep their original times, and get
+a retry budget when they reach the shared lock. The window refreshes the sort after a
+successful write. If a cross-group drag publishes only its destination, both groups
+are reloaded and the warning names them. mdview's drags edit listings only.
+
+### Known issues
+
+- An add can overwrite a concurrent mdedit document save of the same group if the save lands during the add's staging flush. The add holds the library lock and the document save holds the file lock, so the two renames can happen at different times.
+- On a slow disk, a sync client's newer group file can arrive during a same-group drag's staging flush and be overwritten. mdview checks the group before the flush. Main performed no revision check during that interval.
+- If mdview stops between the two writes of a cross-group drag, the note can appear in both groups. Its file stays in place.
+- A timed-out add, drag or sort shows a generic busy warning asking the reader to try again.
+- Refresh after a drag or add reads the library on the window thread, as on main. The stable reader can wait twice per changing group file or one with invalid UTF-8.
+
+The viewer uses the toolkit renderer for local and fetched pictures and receives decoded
+pixels for zoom. It hosts the preview server through `--preview-server`. The preview
+receiver APIs `Update::apply_owned` and `wire::advertise_full_frames` are for the editor's
+client.
+
+Windows release checks passed with 564 tests and two ignored measurement tests. The
+reversion checks exercised both group locks and revisions, the destination-only
+refresh, both order writes, the add worker and retry, and the open log's lock,
+timestamp and busy message. Each of the 15 runs failed with its check disabled.
+
+The screenshot suite produced 234 PNGs on main and 240 at the new pin. The six new
+shots show the busy write, busy open log and destination-only messages in both themes.
+Of the original shots, 231 were byte-identical. The three differences were in dialog
+path labels because main was built in a scratch folder. The
+[Windows measurements](measurements/2026-12-14-release-lock-pin-against-main.md)
+record startup, memory, idle CPU and scrolling before and after the pin move.
+
+Round two kept the same toolkit pin. The Windows suite passed with 569 tests and
+two ignored measurement tests. All six isolated reversions failed their regression
+checks. All 240 screenshots matched the first round byte-for-byte. The
+[round-two measurements](measurements/2026-12-14-release-lock-pin-round-2.md)
+exercise logging a listed note at startup and leaving its worker idle.
+
+Round three added the close drain and the read-only Notes pane during shutdown. The
+Windows suite passed with 574 tests and two ignored measurement tests. Ten isolated
+reversions failed their regression checks. All 240 existing screenshots matched
+round two, and the two closing-pane screenshots cover light and dark. The
+[round-three measurements](measurements/2026-12-14-release-lock-pin-round-3.md)
+cover startup and idle with a listed note.
+
+## The 1.4.0 release review's fixes (2026-12-12, branch `fix/release-1.4.0`, released in 1.4.0)
+
+The sorted list is the last comment on #25. This branch began at `origin/main` (`e340a36`)
+and fixes mdview's items; the toolkit's (its unbounded `put_note` and `own::read`,
+`Order::write` over a newer file, floated pictures sharing a link) came with the pin, below.
+The release commit bumped the version to 1.4.0.
+
+- **The pin moved** from `2344308d` to `9d016e82ca1371ff24ac3bd4a5b3b6d0fa561109` (the
+  toolkit's main, #382 over #380) in the eight keys of `bins/mdv-app/Cargo.toml` and the
+  three of `bins/mdv-bench/Cargo.toml`; `Cargo.lock` moves the ten toolkit source revisions
+  and no other line. No override of the toolkit was there to remove (`[patch.crates-io]`
+  is the winit and softbuffer forks, which stay). No deprecation and no new warning. What
+  the range holds: #380 per-part keep in filing (`parts`, `runs`; mdview calls neither); #382
+  `library::read_text_bounded` and `files::read_bounded`, `Order::write_merged`, `put_note`
+  refusing a library file over `MAX_FILE_BYTES` (or a note that would make it so) and never
+  writing over a file made at the last instant, `library.ini` / `opened.ini` read through
+  the limit, and `hit_test` giving each floated picture its own link. The one **action**
+  item, `write_merged` for an application that shares a library folder, is taken:
+  `choose_sort` and `move_group` write with `Order::write_merged(dir, &self.order)`,
+  `self.order` being the order last read or written, and `choose_sort` keeps what was
+  written. `library_text` reads through `library::read_text_bounded`; mdview's own
+  `read_bounded` is gone. This intermediate pin was superseded by `6f5532b2` for the release.
+
+- **A library move never writes over a save** (High 1). `library_text` returns the file's
+  `FileStamp` with its text, and `write_library_text` checks it again just before
+  `files::replace`: a group file that mdedit or another program saved in between is left as
+  saved, and the strip says "changed on disk just then … Refresh and drag it once more".
+  Between two files the source's stamp is looked at once more before the destination is
+  written, and the removal's own read is stamped too (a save there leaves the note listed in
+  both, and the strip says so). The note a drop goes above (`drop.before`, a line number of
+  the last load) must still be that note in the text just read, or the drop is refused.
+  The window is narrowed, not closed: the stamp is the file's modification time and size, so
+  a save of the same length inside the clock's step, or one between the last look and the
+  rename, is still written over.
+- **Back and Forward are not opens** (review of `aaf6da1`): `travel` goes through
+  `open_as(path, false)`, and `open` of the tab already showing counts nothing, so neither
+  an Alt+Left onto a library note nor the editor asking for the file in view writes
+  `opened.ini`.
+- **Library files are read bounded** (High 2). `library_text` reads through the toolkit's
+  `library::read_text_bounded`: a file over `library::MAX_FILE_BYTES` is refused ("… is too
+  large for the library to read.") and never read past the limit.
+- **"Last opened" takes every open** (Medium 3). An open is logged when the Notes face was
+  never shown (the log worker reads the library for its listing); an open before the library
+  has been looked for waits in `App::opens_waiting` and is logged, with its own time, when
+  `library_found` runs; `Workspace` keeps the events of before `set_note_events` (64 at
+  most) and tells them when the sink is named, which is how a launch's files arrive; and
+  `open` of a file that already has a tab is an open.
+- **An open counts when its file was read** (Low). In a window `count_open` (Recent, the
+  log's event, the macOS recent list) runs when the worker's text arrives, so an open whose
+  read fails there is in neither. In-line opens count at once, as before.
+- **The background load** (Medium 4). A change seen while a read was under way that then
+  failed reads the file once more while it is there (`Load` and `Reload`); F5 on a tab
+  still loading starts its read again for the same purpose; `live_text` takes a tab that is
+  still loading and lets its read go.
+- **Smaller**: an export or print failure has the warning sign (`ws.warn`); `check_readable`
+  refuses what is not a file (Linux and macOS, where a folder opens); `Drop for Notes`
+  cancels the times read; the 1.4.0 notes give the pin range `7613c96` → `2344308d` and list
+  the sixteen shots they left out; CLAUDE.md no longer says there is no CI.
+- **Tests**: 21 new ones (`back_and_forward_are_not_opens` failed with its fix undone; two for the merged `library.ini` write, both failed with
+  `Order::write` put back). Eighteen failed with their fix undone; the other two are a control
+  (`a_drop_above_the_note_shown_moves_the_note`) and `a_folder_is_not_readable_as_a_file`,
+  which passes on Windows either way. `a_ticked_task_box_tells_…` now expects the open
+  before the write.
+- **Checks** (Windows): `cargo fmt --all --check` and release Clippy with `-D warnings`
+  clean; `cargo test --release --workspace` 557 passed, 2 ignored, none failed, all run
+  again at the pin `9d016e82`. All 234 PNGs of `tests/shots.sh` are byte-identical between
+  `e340a36` and this branch, before the pin moved and after it, and every run passed
+  `shots-check.sh`; no shot shows a print failure or two floated pictures, so none changed.
+- **Not verified**: anything in a real window (the interface is the owner's to look at),
+  Linux and macOS, and the `is_file` refusal on a system where a folder opens.
+- **Left**: `--scroll` on a tab still loading (the remembered place still wins when the text
+  arrives; a follow already waits, as `Reveal::Line`); the blank frame on a hand-over, which
+  needs a real window; the detached helper threads at exit; tests for the legacy print
+  cleanup and a worker's panic.
+
+---
+
+## The pin `2344308d`: pictures in lists capped, the library writers' fixes (2026-12-12, branch `feat/pin-05d7f45`, released by 1.4.0)
+
+This branch enables the toolkit's list-picture cap (#366) and adopts the library writer
+fixes (#368). It began at `origin/main` (`d31aa84`, #23 library sort).
+
+- **The pin moved** from `2fe67cb` to `2344308d164614ba27b44e678213328e1a66ce10`
+  (through `3e8f27b0`, `5f1b1d28`, and `5156cddb`) in the eight keys of
+  `bins/mdv-app/Cargo.toml` and the three of `bins/mdv-bench/Cargo.toml`. The final
+  move has no new deprecations. `Cargo.lock` moves the ten toolkit source revisions
+  and keeps the same package versions. #371 (the review of #369) covers mdedit's parts
+  and `files::create_new`. Where `create_new`'s new `Unsupported` (a drive
+  with neither a no-replace rename nor hard links: nothing written, the error's own words)
+  reaches mdview through `Order::write` or `record_open`, it shows in the strip through
+  the same refusals as any other write error (below), which cannot panic. #372 adds named
+  copies for mdedit. #374 fixes run-record creation and undo, which mdview never calls.
+  It also adds the hard-link error to the `create_new` refusal and propagates a Windows path
+  expansion error. Both use the existing status-strip handling. #375 changes named
+  filing and the library folder-name sanitizer, and #376 changes run ownership,
+  locking and recovery. mdview calls neither filing nor run APIs. #373 exposes the
+  picture request to the editor over mdview's existing preview server. #378's
+  runtime cap changes and pre-frame measurement helpers serve the preview. The reader
+  and presentation set a fixed cap, and `view_frame` measures the visible page.
+- **Pictures in lists** (`ccc0aa1`, D-007): `set_list_picture_cap(true)` on the workspace's
+  renderer and the presentation's — a picture inside a list item draws no wider than the
+  smaller of its item's text and 400 logical px, aspect kept; a smaller picture, a
+  top-level picture, a diagram, a formula and a floated picture draw as they did. In the
+  reading view a single click on a picture opens its full-resolution raster in the
+  diagram zoom view, including a picture alone in a list item. Linked pictures follow
+  their link. The release checks both the picture and its enclosing link. #377 and
+  #379 supply the hits and match them to the painted pixels.
+  The reader uses `selection_anchor_at` for double and triple clicks so the picture's
+  own block supplies the selection. The window waits through the double-click interval
+  and measures a drag before clipping to the viewport. A drag that changes the selection
+  stays a drag, and zoom requires a release on the picture. Scrolling cancels a held
+  activation. Scrolling, navigation from this window or the editor, and opening a dialog
+  cancel a click that was still waiting.
+  A completed remote download can enter the fetch cache while the active tab keeps its
+  placeholder. The `list-pictures.md` fixture contains a 1600 × 900 image and a small badge.
+  The diagnostic `--zoom-picture N` samples visible hits. The toolkit uses exact
+  picture bounds internally. The public hit gives the raster ID and cap flag, so
+  very small or touching pictures can still be missed or counted together by the diagnostic.
+- **The library writers' fixes** (`5b2f8f3`, D-008): `Order::write`'s and `record_open`'s
+  refusal of a foreign or unreadable `library.ini` / `opened.ini` (F17) is said in
+  mdview's words — "The sort could not be kept: library.ini was not written by mdview or
+  mdedit, so it was left as it is." (`InvalidData`; every other error keeps its old
+  framing) — and an open the log cannot take comes back from the worker as the new
+  `Wake::LibraryLog` to the toast stack. A successful log write refreshes the saved times
+  and sorts the rows again. Writes that land during a scan share one follow-up scan,
+  while the completed scan's ages and order are applied. Notes presses track row changes
+  separately from painting so an age update alone does not cancel a click or drop.
+  A refused sort keeps the existing tick and rows. Separate refusals can appear together
+  even when their wording matches. The Manual drag's move between groups'
+  files takes the note as `written_note` and writes it with `add_written_before` /
+  `add_written_in_group` (F5), so brackets, `%20`, a relative path out of the folder and
+  a backslash are kept. Before writing, the move checks the source removal against
+  the parser's 2,000-entry limit and checks the 1 MiB limit for both files, including
+  any UTF-8 byte order mark.
+  After saving the destination, it checks the exact original source line and path again.
+  If removal fails, the pane refreshes and reports the saved entry. Both the library
+  times poll and the document loader use `Job::finished`.
+- **Headless coverage** includes the workspace's capped picture and aspect ratio, the
+  window's single-click zoom after the click interval, and the missing-picture shot's
+  exit status. Notes tests cover foreign files, a source changed before or after the
+  destination write, the size limit with a BOM, preserved link text and successful, refused
+  and unstarted log writes. The 14 first-review and 10 second-review regressions failed
+  with the old behavior. The double-click assertion also failed with word selection
+  removed. All 11 third-review checks failed with the old behavior, including the
+  strengthened stale-frame and load-race tests with their respective guards removed.
+  At the final pin, the standalone picture and linked-picture tests failed on
+  `5156cddb`. The selection test failed at `2344308d` with the old mdview
+  multi-click path, and the two-link release test failed without the link check.
+  Windows release builds, formatting and Clippy with `-D warnings` passed. Full
+  workspace tests passed 536, with 2 ignored and none failed.
+- **Final screenshot comparison.** `tests/shots.sh` produced 234 PNGs at the final pin.
+  Against `3a8d4d1`, 231 matched byte for byte. Both picture page shots now show the
+  capped picture alone in its list item and the smaller badge inline as a link.
+  Both Panes adds a backlink from that badge to the showcase.
+  Against `origin/main` (`d31aa84`, 230 PNGs), 216 matched on the first capture, 14
+  differed and four were added. Four edit-menu differences were the Paste state
+  changing between runs. The menus matched byte for byte when recaptured together.
+  The other ten show the new Files row in `files-pane`, `both-panes`,
+  `files-turned-light`, both `files-turning` shots, both `folder-search` shots,
+  `folder-search-none-light` and both `notes-switch-files` shots. The no-results search
+  counts 30 files instead of 29, and Both Panes shows the new backlink. The four
+  additions are the capped picture and the full-resolution zoom view in both themes.
+  Every difference was inspected, including dark companions for the light-only
+  shots. Both baselines and the final run passed `shots-check.sh`.
+- **All 234 PNGs** from `tests/shots.sh` at the pre-review head were byte-identical
+  between `5f1b1d28` and `5156cddb`. `shots-check.sh` passed in both runs. The capped
+  list picture and the full-resolution zoom were reviewed in both themes.
+- **Seven interleaved runs per build** at the final pin against `origin/main`
+  put the median first frame at 91.6 ms on main and 79.2 ms on the branch. Median
+  private memory at three seconds was 25.39 and 25.25 MiB. The PC was busy, with
+  system CPU load between 49% and 84%. Three branch starts exceeded 100 ms.
+  [Method and ranges](measurements/2026-12-12-pin-2344308d-against-main.md)
+- **Earlier measurements at `5156cddb`** at the pre-review head against `origin/main`
+  put the median first frame at 80.4 ms on main and 78.6 ms on the branch. Private
+  memory was 25.05 and 25.09 MiB at 3 seconds. The PC was busy, with system CPU load
+  between 24% and 98%. [Method and ranges](measurements/2026-12-12-pin-5156cddb-against-main.md)
+- **Earlier budgets at `3e8f27b0`** (`docs/measurements/2026-12-12-pin-3e8f27b0-against-main.md`, 9 interleaved
+  runs against `origin/main`, the PC at 45 % with 3 cargo and 8 rustc processes of other
+  sessions throughout): first frame medians 82.9 and 80.4 ms, level and inside the 100 ms
+  budget; private memory 26.11 and 26.12 MiB, +19 KiB. `mdview.exe` +41 KiB (+0.4 %).
+- **Not verified**: manual interaction, presentation-mode picture layout, Linux and macOS,
+  `create_new`'s `Unsupported` against a real drive that has neither mechanism (no such
+  drive here; the path is the ordinary io-error display). After merging: the toolkit's
+  `docs/CATALOGUE.md` names mdview at an older pin; a pull request there moves it to
+  `2344308d` (CLAUDE.md, "Move the pin on purpose", step 5).
+
+---
+
+## The library sorts, ages, last opened, and a manual order (2026-12-12, branch `feat/p3-library`, released by 1.4.0)
+
+Phase 3, items 2 to 4 of the 2026-12 work plan, mdview's half (mdedit built the same beside it;
+the toolkit's model is `2fe67cb`, #363). The pin moves to `2fe67cb` first; then the pieces, one
+commit each. See the current handoff above for the later changes to refused sorts and opens.
+
+- **The pin** (`ce0a195` → `2fe67cb`, D-001): only `crates/mdshared-app` changed in the range;
+  no deprecation, no feature, no `allow`. `Cargo.lock` moves the ten toolkit source revisions;
+  two dependency lines shift inside versions already in the tree. All 224 shots of
+  `tests/shots.sh` byte-identical between the two pins (a cmp loop over the two runs).
+- **The sort**: the button left of Refresh in the Notes head opens the menu of `Sort::ALL` by
+  `label()`, ticked on the current one (`--menu notes-sort` shoots it); a choice is written to
+  the library's `library.ini` and the rows are built again. `Order::read` goes wherever the
+  library is read (`Notes::load`: the face shown, Refresh, after an add; there is no library
+  watcher, so mdedit's own change of the file is taken at the next read). The rows come from
+  `tree::rows(&order::arranged(..), &folded)`, and the palette's notes follow the same order.
+  A sort that cannot be kept (an unwritable folder) still shows in this window, and the status
+  strip says why. The words are `Sort::label`'s (D-003): mdview is English only.
+- **The age** (mdedit's D-307, mdview's D-004): a note row shows `times.age(path, now)` at its
+  right end where it showed the note's folder; a note whose file is gone shows no age and keeps
+  its folder; groups and sections keep their home folder. The palette keeps the group and
+  section in a note's hint. The times are read on a thread of their own (D-006; mdedit's read
+  cost 42 ms with 312 notes): `Notes::load` builds its rows at once from the times known
+  before — on the first read none, every sort stable on the written order — and the rows
+  follow the new times on the job's one wake. mdview's one write to a note's file (a task box
+  ticked) reaches the library through a new workspace sink (`NoteEvent::Saved`, the wake
+  `Wake::Note`), and the times look at the file again.
+- **Last opened**: `Workspace::open` tells the sink `NoteEvent::Opened` when a tab is pushed;
+  the window finds the library's entry (`tree::listing`), writes the log on a worker
+  (`record_open`: it fsyncs), and applies `times.opened` at once, so the Last opened sort
+  shows the note at once. An unlisted file writes nothing. An open made before the library has
+  been read (the first frame's file, a Files-row open in a window that never showed the face or
+  the palette) is not recorded: the window does not read the library behind the reader for it.
+- **The manual drag** (D-005): the toolkit's `dnd::Drag` on a press of a note or group row, the
+  Manual sort only; the drop line and the held row's ghost drawn inside the pane; the Files
+  region's signature carries the drag (source, target, pointer), so the pane follows the
+  pointer. The drop is the toolkit's writers: `move_note_before` in one file
+  (`move_note` / `move_note_in_group` for a section's end), `add_note_before` /
+  `add_note_in_group` first and `remove_note` second across files, `Order::move_group` +
+  `Order::write` for a group; then `Notes::load` (the library, the order and the times are read
+  again). The files are read decoded (a byte order mark kept; a file that is not UTF-8 text or
+  UTF-16 refused), written through `files::replace`, and the new text is checked to read back
+  as the old notes plus the move; a refusal is said in the status strip, and a half move
+  ("the note is in both now") names what to do. `tree::note_drop`'s `group` is a **row** index,
+  not an index into `library.groups` (the pane's rows are the arranged library's): the group's
+  file is the group row's key. Escape cancels (`App::escape`), a lost press lets go in the
+  window's `press::let_go_all` list; a release is never faked.
+- **Tests**, each checked to fail with its piece undone: the sort read from and written to
+  `library.ini` (two undos: the read, the write); the rows in each sort, and the time sorts by
+  the times taken with the library; an age from those times, none for a gone note, a saved
+  note looked at again; the palette keeping the group name in the hint; a ticked task box
+  telling the sink (a refused tick telling nothing); an open of the second note as written
+  putting it first in Last opened, the log holding it; an unlisted file recorded nowhere; a
+  note dragged to another place in its file; into another group (both files' bytes); a group
+  dragged below another; Escape cancelling; a lost press cancelling; no drag outside Manual.
+  The task-tick test was caught by the release workspace run (the open fires its own event
+  first; the sink is set after the open).
+- **The times read off the window's thread** (2026-12-12, D-006, the owner's change after the
+  review): `Notes::load` starts `Times::read` on the toolkit's `job::Job` and builds its rows
+  from the times known before (first read: none, sorts stable); the one wake
+  (`Wake::LibraryTimes`) applies them — `take_times` takes only the newest read's result, so
+  a read a newer one let go applies nothing. Without a wake (a shot, a test) the read is in
+  line, so the shots keep their times at once. Tests: the times arrive after the first draw
+  and the rows follow them (fails with the read in line); an older read's result is never
+  applied after a newer (fails with stale results drained).
+- **Shots** (`tests/shots.sh`), both themes, looked at: `menu-notes-sort-*` (the menu open,
+  "Last changed" ticked, on a scratch library with a `library.ini`), `notes-pane-*` (moved: the
+  ages at the note rows; the script now sets each note file's time to a fixed mid-bucket
+  offset, so every run draws the same words), `notes-pane-sorted-changed-*` (the pane in Last
+  changed), `notes-drag-*` (`--notes-drag <title>`: a held note, the line, the ghost). The
+  moved `notes-pane-*` mean a future pin move compares them with the ages in mind (the same
+  fixed times, the same words — byte-identical is still the rule).
+- **Budgets**: `docs/measurements/2026-12-12-library-times-against-main.md` (9 interleaved
+  runs against `origin/main`, a 300-note library read at launch, the PC at 21 % load: first
+  frame medians 425.8 and 430.0 ms, level, and B's spread a quarter of A's; private memory
+  16.6 and 16.9 MiB, +372 KiB). The earlier, before-the-change figures are in
+  `2026-12-12-library-against-main.md`.
+- **Not verified**: by hand in a real window with mdedit running beside it (both writing the
+  library); Linux and macOS (CI only); `times.refresh` after a save on a differently-spelled
+  path (the toolkit's `same_note` covers spelling, not tried by hand here).
+
+---
+
+## A file is read and parsed off the interface thread (2026-12-11, branch `feat/background-load`, released by 1.4.0)
+
+Audit P-01, phase 3 item 6 of mdedit's `docs/work-plan-2026-12.md`. `Workspace::load` read and
+parsed on the interface thread, and `read_stable` can sleep between retries while a file changes,
+so a large file, a slow disk or a save in progress held the window still. The code is
+`bins/mdv-app/src/workspace/load.rs`; its `//!` comment is the full account.
+
+- **Where it runs.** A window's workspace is made with `Workspace::from_session_in_background`:
+  every read and parse of a tab's file (an open, a tab shown for the first time or after
+  `drop_idle`, F5, the watcher's reload, the reload that ends the editor's live text) runs on the
+  toolkit's `job::Job`, one thread per load (no new piece written; `pool` was not needed: one load
+  per tab at a time). The parse takes a `NotesView` (the notes `Config` and the `Arc` of the index
+  as they are when the load starts); the wiki-links are looked up again when the document arrives,
+  as after any read (`links_checked = 0`). A `--shot` and the tests (`Workspace::new`,
+  `from_session`) read in-line, through the same `read` and `apply`.
+- **What shows.** `open` puts the tab up at once with the file's name; until the document
+  arrives the page is the page colour and nothing else (new shots `loading-light` and
+  `loading-dark`, flag `--loading`). A reload keeps the page as it was until the new text is
+  there, then keeps the reader's place as before (`install_document`, the same remap).
+- **What arrives.** The job rings `Wake::Loaded`; `App::woken` calls `Workspace::take_loads`.
+  A tab holds at most one load (`Tab::pending`): a newer one replaces it (the old job is asked to
+  stop before its parse, and its result is never taken), a closed tab drops its load with it, and
+  any document given to the tab (`Tab::set_document`: the editor's live text, a wiki-link
+  re-parse) drops a load under way. A watcher wake while a load is under way marks it stale;
+  when it arrives the file's stamp is compared once and the file read again if it changed.
+- **Errors as before.** `open` opens the file in-line first (`load::check_readable`: open and
+  size, the read's own first step, with its words), so a missing, refused or too-large file opens
+  no tab and says what it said. A read that fails later on the worker closes the new tab again,
+  shows the tab shown before, and says `<path>: <error>`. A tab shown for the first time whose
+  file cannot be read gets the page saying so; a reload that fails keeps the page and says why.
+  A worker that panics (release builds unwind here) ends its load as a failed read.
+- **What still reads in-line**, because the next step needs the document at once: Back or Forward
+  to a file whose tab was closed (the place is a scroll offset), a backlink (the link is looked
+  for in the document), a Find in folder result, the start of a presentation (`load_now`). And,
+  as before, the wiki-link re-parse when a `[[name]]` must become a link (`parse_again`), and a
+  task box's tick, which reads the file it writes.
+- **The first frame.** `run` starts the active tab's load before the event loop exists, so the
+  read overlaps making the loop and the window; `resumed` waits for it with `wait_loads` until
+  `LOAD_WAIT` = 400 ms after launch (mdedit's value), then draws. A usual file shows in the first
+  frame as before; a slower one shows the window with its tab, and the page when it arrives. A
+  line asked for while the file is read (`--line`, the editor's "Preview in mdview" at a line) is
+  gone to when the page is there (`Reveal::Line`); `--scroll` in a window still needs the
+  document in the first frame.
+- **Tests** (`workspace/load.rs`, `app/tests.rs`), each with the read held by a test gate after
+  the read: the tab shows at once and the document after; the window handles clicks and draws
+  frames while the read is held and shows the page after the wake
+  (`a_slow_read_leaves_the_window_answering`); a newer reload replaces one under way, the older
+  result arriving later is dropped; a tab closed while its file is read takes nothing, and a new
+  tab in its place gets its own file; a reload on the worker keeps the reading position; a change
+  seen while the file is read is read after; the first frame waits until its deadline; a line
+  asked for while loading is gone to; errors are what they were. Each fails with its piece
+  undone (checked): `open` reading in-line (the open, window, closed-tab, stale, wait and line
+  tests), a reload ignored while one is under way, no stale mark, the reload's arrival without
+  `install_document`'s remap, `wait_loads` not waiting, no `Reveal::Line`, a failed open keeping
+  its tab. The closed-tab test has no undo of its own: the load lives in the tab and goes with it.
+- **Shots**: the 222 PNGs of `main` are byte-identical; new `loading-light` and `loading-dark`
+  (looked at): the tab "showcase.md" and the command bar as usual, the page empty in the page
+  colour.
+- **Budgets** (`docs/measurements/2026-12-11-background-load-against-main.md`, 9 interleaved
+  runs, the PC busy): first frame 80 and 77 ms, private memory 26.0 and 26.1 MiB, no CPU at
+  idle, scroll median 0.81 and 0.89 ms: level. `mdview.exe` +25.5 KiB. A keystroke is not on
+  this path.
+- **Not verified**: by hand in a real window with a slow file (a network drive, a file being
+  written); Linux and macOS (CI only).
+
+## Toolkit pin ce0a195 and the toolkit's pieces (2026-12-11, branch `feat/toolkit-pieces`, released by 1.4.0)
+
+Phase 1 of mdedit's `docs/work-plan-2026-12.md`, mdview's half: the pin moves on, then the pieces
+`docs/toolkit-suggestions-2026-12.md` lists for 2026-12-11 are taken, one commit each.
+
+**Budgets** (`docs/measurements/2026-12-11-toolkit-pieces-against-main.md`, the release builds
+of `main` and of this branch, 9 interleaved runs, the PC somewhat busy): first frame 87 and
+81 ms, private memory 26.0 and 26.05 MiB, no CPU at idle, scroll frame median 0.93 and 0.89 ms
+(p90 1.72 and 1.61): level, inside every budget. `mdview.exe` +135.5 KiB (+1.3 %).
+
+**Shots** at the head against `main`: 222 PNGs (`shots-check.sh`: 170 wanted, 0 bad); 187
+byte-identical; the 25 menu shots move (frosted, below); 10 are new (`menu-frosted-*`,
+`toast-done-*`, `toast-warn-*`, `toast-export-*`, `toast-library-*`). Between runs the shots of
+the toolkit's own edit menus (`palette-field-menu-*`, `present-overview-menu-*`) moved once and
+back: their Paste row follows what the system clipboard holds, which another program changed
+during one run.
+
+Not verified: by hand in a real window (frosted menus over a moving page, a held scrollbar, a
+toast's link); Linux and macOS (CI only); a real update through the guarded session; the macOS
+feature built on a Mac; the installer's `[UninstallDelete]`. After merging: the toolkit's
+`docs/CATALOGUE.md` names mdview at an older pin; a pull request there moves it to `ce0a195`.
+
+### The pin
+
+The pin moves from `2ce2ec5` to `ce0a195568db937bee836fa49721000bef936e16`, the toolkit's `main`
+on 2026-12-11 (merge of #359), in the seven keys of `bins/mdv-app/Cargo.toml` and the three of
+`bins/mdv-bench/Cargo.toml`. In it, from the toolkit's `docs/CHANGES.md`:
+
+- **Frosted menus** (#349): opt-in (`menu::Look::glass`); taken in the next commit, below.
+  `MenuStrip::joined` (the menu bar's open title joined to its menu) does not apply: mdview has
+  no menu bar, only its main menu button.
+- **Long lines coloured in pieces** (#358): opt-in on `mdshared-highlight`'s `LineHighlighter`,
+  an editor's piece. mdview does not use the line highlighter at all (the page's code blocks
+  are the renderer's), so it is not taken and cannot reach the app.
+- **A cargo build is told by cargo's lock file** (#359): `cargo_built` also takes the profile
+  folder's `.cargo-lock` (or `.cargo-build-lock`) as cargo's mark. This fixes the caveat of the
+  pin `2ce2ec5` (next section): with this PC's global `build-dir`, `target\release\mdview.exe`
+  no longer counts as an installed copy. Checked here: after the build, `target\release` holds
+  `.cargo-lock`. Not run: a session start of the development build to see it skip the updater
+  (it could hand over to a running mdview of the owner's).
+- **No deprecation** in the range and no warning at `-D warnings`; no `allow` added.
+- **`Cargo.lock`**: only the ten toolkit packages' source revision changes; no package is added,
+  removed or moved (the toolkit's manifests did not change in `2ce2ec5..ce0a195`).
+- **Shots**: all 212 PNGs of `tests/shots.sh` byte-identical between the two pins
+  (`shots-check.sh`: 160 wanted, 0 bad).
+
+### Frosted menus (toolkit #349)
+
+Every menu of the window (the main menu and its Open recent, the tab, page, find-box and
+library-group menus: everything opened as a `ui::Popup`) is drawn in `ui::menu_look()`, the
+toolkit's rounded look with `glass = Some(menu::Glass::DEFAULT)`: its fill is the page under it,
+blurred (16 px) and tinted with the palette's popup colour by at least 0.40, more where the text
+needs it. The toolkit's own menus inside its screens (the palette's and the list of slides' edit
+menus, the Settings dropdowns) are not the app's to style and stay opaque.
+
+- **When the copy is taken again.** The menu takes its blurred copy once when it opens and lays
+  it down on later frames. `App::paint_frame` calls `Popup::under_changed` when a region whose
+  own state changed (its signature, the workspace's dirty flag, a turning chevron, a resize, a
+  theme fade) lies within the menu's reach (`Popup::glass_reach`: its presence bounds and three
+  blur radii and the copy's 8 px beyond). A region redrawn only to clean it under a changed menu
+  (the lit row moved) is not a change under the menu, so a pointer moving over the rows takes no
+  new copy. The app draws a cascade's menus one by one (for their own entrances), so it does what
+  the toolkit's cascade draw would: the submenu takes a new copy when what its parent draws
+  changed (`ui::parents_sig`: place, lit row, scroll, access keys, presence) or a hover fill is
+  fading.
+- **High contrast keeps solid menus.** The toolkit makes a menu opaque only when it is told the
+  contrast theme is on (`Menu::set_high_contrast`); mdview never told its menus before. Now
+  `App::show_popup`, which every opening goes through, passes `App::high_contrast()`: the menu is
+  opaque, and its lit row is the contrast theme's Highlight, as in Settings. The read is
+  `platform::system_high_contrast`, false on Linux without asking. A still run (shots, tests)
+  reads false, so every menu shot is frosted.
+- **Not applicable:** `MenuStrip::joined` (no menu bar); a composition layer's slot (mdview runs
+  its own winit loop and has no layers, so a menu is never over one).
+- **Cost** (`menu_glass_tests::menu_opening_frame_cost`, release, 1280x800 logical, the whole
+  frame with the page under the menu, medians of 41 openings; the PC was busy, CPU at about
+  90 % with other sessions' builds):
+
+  | | opening frame, opaque | opening frame, frosted | a later frame (lit row moved) |
+  |---|---|---|---|
+  | page menu, scale 1 | 0.66 ms | 1.19 ms | 0.60 ms |
+  | main menu, scale 1 | 1.91 ms | 3.81 ms | 1.92 ms |
+  | page menu, scale 1.5 | 1.49 ms | 2.72 ms | 1.42 ms |
+  | main menu, scale 1.5 | 4.49 ms | 8.31 ms | 4.31 ms |
+
+  Frosting adds 0.5 to 1.9 ms at scale 1 and 1.2 to 3.8 ms at 1.5 to the one frame that opens a
+  menu (and to a frame after `under_changed`); later frames cost what they did. Against the 4 ms
+  of a scroll frame: the main menu's opening frame is 3.8 ms at scale 1 and 8.3 ms at 1.5 (4.5 ms
+  opaque there already). It is one frame per opening, not a scroll frame; nothing is added to a
+  frame with no menu open, nor to the launch.
+- **Tests** (`app/menu_glass_tests.rs`): one copy at opening and none while the lit row moves,
+  a new one when the page under it is drawn anew; opaque under the contrast theme; a submenu's
+  new copy when its parent's lit row moves. Each fails with its fix undone (checked).
+- **Shots**: the 25 menu shots move (the fill under each menu); new `menu-frosted-light` and
+  `-dark`, the page menu over a heading and a table of `everything.md`, the text blurred under it
+  (looked at, both themes).
+
+### Scroll bars that keep paging while held (`scroll::BarPointer`)
+
+The page's, the Files and Outline panes' and a dialog list's scrollbars are driven by the
+toolkit's `scroll::BarPointer`, one per scroller (`ui::BarPointers`, on `App`). `Drag::Thumb`
+(with its `f32` grab) and `App::thumb_to` are gone; a press the bar takes is `Drag::Bar(target)`.
+Each call builds the bar's `Viewport` and `Bars` from `scroll_geom` (`App::bar_view`) and writes
+the offset back with `set_scroll`.
+
+- A press on the track pages towards it at once by 90 % of the view, as before (the pointer's
+  `overlap` is set to a tenth of the view at each press), and while the button is held pages
+  again after 200 ms, then every 50 ms (`App::bar_tick` from `App::timers`, which wakes at the
+  pointer's `deadline`), until the thumb reaches the pointer or the end. The bar stays drawn
+  active while its track is held.
+- The thumb is held where it was taken and dragged in `f64`.
+- `App::end_held` (focus lost) lets go of every bar: a held track stops, a dragged thumb stays.
+- **Tests** (`app/bar_tests.rs`): holding the page's track pages again after 200 ms and stops with
+  the thumb at the pointer, before the end (fails with the repeat undone); a lost focus stops a
+  held track and a later release does nothing (fails without the `let_go` in `end_held`); a
+  dragged thumb moves the page from where it was taken and stays after a lost focus.
+- No visible change at rest: the shots are byte-identical to the frosted-menus commit's.
+
+### The toolkit's toasts (`overlay::Toast`)
+
+The toasts are the toolkit's `overlay::Toast`, placed with `Toast::place` and drawn with
+`RichToast::draw` / `draw_presence`. The stack is still `anim::Stack`, now of `app::Note` (the
+`Toast` and the link's `NoteAction`), made by `motion::toasts()` with the document's toast
+motion, three at most drawn, a new one waiting for the lift. `toast_stack_new` and the drawing
+call `toast_stack` were not taken, because they would change what is drawn: `toast_stack_new`
+moves with the fluent motion, not the document's `TOAST` pair the app's shots and tests are
+timed to, and `toast_stack` places a lifted toast at a fractional lift (the app moves it by whole
+device pixels, `toast_y`), never leaves out a toast that would reach above the page
+(`toasts-short-*`), and draws from the top down. Its stack is also fixed to `Toast`, so the app
+could not keep what a link does beside it. The app runs its own frame loop over the pieces
+(`Note::place`, `TOAST_BOTTOM` = the toolkit's private 28 px, guarded by a test).
+
+- **First, no visible change**: every message moved onto `Toast` as text alone; the 214 shots
+  were byte-identical to the previous commit's (`toast-*`, `toasts-stacking-*`,
+  `toasts-short-*` included). Test `toast_tests::a_plain_toast_stands_where_the_bubble_stood`
+  (scales 1, 1.25, 1.5; lifts whole and fractional).
+- **Then the glyphs and links.** `StatusLine` gains `glyph` and `action` (`NoteAction`):
+  `Workspace::confirm_done` puts the toolkit's `glyph::CHECK` before every copy's confirmation
+  ("Copied", "Code copied", "Link address copied", "Formula/Diagram source copied", "File path
+  copied", the crash report's); `Workspace::warn` puts `glyph::WARN` before "Could not open
+  <address>" and "Could not open the browser to print"; `Workspace::set_status_action` adds a
+  link: "Show in folder" after "Exported to <file>" (`platform::reveal_in_file_manager`) and
+  "Open" after "“<note>” is in <group> now." (opens the group's library file in a tab). Only a
+  toast that is there and has a link takes the pointer (`App::toast_at`: the link underlined
+  under it, a pointer cursor, the press its own); a toast of text alone lets presses and hover
+  through to the page, as before. A press on the link does it and the toast goes
+  (`App::toast_act`). No close button and no countdown: a toast still leaves of itself.
+  Shot flag `--toast-kind done|warn|export|library` for the last `--toast`.
+- **Tests** (`app/toast_tests.rs`, `library_tests`): a copy's tick (through the code block's
+  Copy, which a test runs without the clipboard); a refusal's warning; an export's link hovered,
+  pressed (the file is "shown", recorded in a test) and the toast gone, the press not reaching
+  the page; a plain toast letting the press through; the library note's "Open" opening the
+  group's file. Each fails with its change undone (checked, with the placement test against a
+  wrong `TOAST_BOTTOM`).
+- **Shots**: the existing toast shots are unchanged (their `--toast` is still a plain message);
+  new `toast-done-*`, `toast-warn-*`, `toast-export-*` and `toast-library-*`, light and dark,
+  looked at: the tick and the warning sign in the muted ink before the text, the link in the
+  accent after it.
+
+### One list for a lost press (`press::let_go_all`, W13)
+
+`App::end_held` lets go of the find box's pointer, the scrollbars' `BarPointers` and the open
+palette in one `press::let_go_all` list (each is the toolkit's `press::LetGo`), so a model added
+later goes into the list. Beside it, as before: the workspace's own press, the presentation's
+two, `ui.pressed` and Settings' `cancel` (its answer must be acted on). `press::Armed` for the
+title-row buttons was not taken (it would replace `ui.pressed` and its hit-testing, not only a
+call). No visible change. Tests: the palette's (`toolkit_routes_tests`, fails with the palette
+left out of the list) and the new `losing_the_focus_ends_a_drag_in_the_find_box` (fails with the
+find box's pointer left out); the bars' in `bar_tests`.
+
+### macOS: an update that cannot swap the bundle in one step fails (`exchange-required`)
+
+`bins/mdv-app/Cargo.toml` has a `[target.'cfg(target_os = "macos")'.dependencies]` entry for
+`mdshared-app` at the same rev with `features = ["exchange-required"]`; Cargo joins it to the
+plain entry. The owner's rule: such an update fails and leaves the installed bundle (see
+`docs/UPDATE.md`, "macOS"). Checked with `cargo tree --target <triple> -e features -i
+mdshared-app`: on for `aarch64-apple-darwin` and `x86_64-apple-darwin`, off for Windows and
+Linux; `Cargo.lock` unchanged. Not built on a Mac here; no test of its own (the toolkit's
+bundle tests cover the refusal), CI's Mac jobs build it.
+
+### The safer Windows updater (`updater::Guarded`, toolkit CS19)
+
+`updater::session()` makes `Guarded::new(APP, installed_files())`; `App::update_session` makes it
+once (at launch for a window with a session, else at the first Update) and keeps it. The launch
+thread calls `session.clean_up()` (skipped when the session could not be made) and then the
+same check as before; `install_update` calls `session.spawn_install`, whose
+`Result<(), InstallError>` comes back as the new `Wake::Installed` and goes to
+`Workspace::update_finished_guarded`; a session that could not be made answers the Update button
+with its error at once. `--install-update` is `install_and_restart_guarded`. `Guarded::install`
+records the version in the installed-apps entry itself, so `updater::record_version` is gone.
+The lock file `mdview.exe.lck` is the app's, not the installer's: `packaging/windows/mdview.iss`
+names it under `[UninstallDelete]` so an uninstall removes it (not run: the installer was not
+built here).
+
+- **Plain words** (`updater::refusal`): `Busy` "Another mdview is installing an update. Try again
+  in a moment."; `InstallerRequired` "This copy of mdview cannot update itself. Run the mdview
+  installer to update it."; `InstallationChanged` "mdview was updated or reinstalled since this
+  window opened. Close and reopen mdview to update."; anything else keeps "The update could not
+  be installed. Nothing was changed." The offer stays in the bar.
+- **Not taken:** `Guarded::spawn_at_launch`, which would also restore a missing engine from the
+  manifest at launch (a new download the app has not done before); the launch keeps its own
+  thread with the guarded clean-up.
+- **Tests** (`app/update_tests.rs`): `Busy`, `InstallationChanged`, `InstallerRequired`,
+  another failure and success, each fed through `Wake::Installed`, with the words said and the
+  bar's stage. The three refusals fail without `updater::refusal` (checked). Not faked: a real
+  lock held by another process or a replaced executable (the toolkit's own tests run those).
+
+## Toolkit pin 2ce2ec5 (2026-12-11, branch `deps/toolkit-main`, released by 1.4.0)
+
+The pin moves from `7613c96` (2026-11-29) to `2ce2ec586fa03b013891cac21465522d093a9eeb`, the
+toolkit's `main` on 2026-12-11 (merge of #357; 929 commits, toolkit PRs #118 to #357), in every
+place it is pinned: the seven keys of `bins/mdv-app/Cargo.toml` and the three of
+`bins/mdv-bench/Cargo.toml`. The winit and softbuffer forks stay at `62fa727` and `dd18fec`.
+`62fa7270760a4d47f558625da2e6e2a1d7d09983` is the head of `Kaan88/winit` branch `md-0.30.13`
+(checked with `git ls-remote` on 2026-12-11), so it is the rev to pin; the `89ace86` that the
+toolkit's `docs/LINUX.md` names ("Both apps pin winit 89ace86...", a line from 2026-11-14) is
+not that head and is stale there. mdedit pins `62fa727` too. Phase 1, item 1 of mdedit's
+`docs/work-plan-2026-12.md`, beside mdedit's own move (mdedit PR #32, to `0251158`; between the
+two only CI and the advisory bumps of `serde_json` and `url` in the toolkit's own lockfile).
+
+**Decision (the work plan, 2026-12-11): move the pin and adopt nothing new.** The pieces that fit
+are listed in `docs/toolkit-suggestions-2026-12.md` (its 2026-12-11 section) and are the next item.
+
+- **No deprecation warning and no break.** Every `#[deprecated]` item is from 2026-11-28, already
+  in `7613c96`, and mdview uses none (it moved to the replacements in 1.2.2). The build and
+  clippy at `-D warnings` gave no warning; no `allow` was added.
+- **`Cargo.lock`**, every change following an exact pin in the toolkit: `image-webp` 0.2.4 to
+  0.2.5, `regex-syntax` 0.8.11 to 0.8.12, `notify` 8.2.1 to 9.0.0 with `notify-types` 2.3.0 to
+  2.3.1 and `xxhash-rust` 0.8.21 (new), the `ratex-*` math crates 0.1.15 to 0.1.16, and the
+  older copies of `fancy-regex` (0.14 to 0.20.2), `phf*` 0.11 and `rand` 0.8 replaced. Gone:
+  `rust-embed` (3), `mime`, `mime_guess`, `sha2` 0.11 and its helpers (`digest`,
+  `block-buffer`, `crypto-common`, `hybrid-array`, `const-oid`, `cpufeatures`, `typenum`). One
+  package is new: `xxhash-rust`.
+- **Behaviour changes that reach mdview with no call of its own** (toolkit `docs/CHANGES.md`):
+  a settings text row with the keyboard (Page font, Code font) draws an accent border with a
+  2 px inner glow instead of the accent bar at its foot (#169; new shots
+  `settings-font-focus-light`, `-dark`); italic runs in a face without an italic lean (#238;
+  `emoji-light` shows the keycap 1 in italic text leaning); the Windows updater replaces the
+  running exe in one rename (#310), the AppImage is swapped with `RENAME_EXCHANGE` (#311), the
+  macOS bundle is checked, locked and swapped in one step (#120); a cargo-built exe is told by
+  cargo's layout and cargo's `CACHEDIR.TAG` in the target directory (#168, #197; see the next
+  item); `mdshared-fetch` refuses a plainly local URL before any proxy
+  (#147, Linux and macOS); the AppImage's desktop entry gains `TryExec=` and every entry of ours
+  is rewritten once (#339, `desktop_entry::ensure`); on X11 with `MD_SHADOW=client` a maximized
+  or tiled window clears its margin instead of shading it (#335, `Shadow::paint_frame`); the
+  macOS open-documents handler runs with no lock held (#150); the folder watcher is `notify` 9
+  (#132). Host-only, tray, layers, terminal and pty entries cannot reach the app, which runs its
+  own winit loop.
+- **A development build on a PC with a global `build-dir` acts installed.** At this pin
+  `installed_files` no longer goes by the folder's name: `cargo_built` (toolkit `updater.rs`)
+  wants cargo's `CACHEDIR.TAG` in the target directory above `release`. With `build-dir` set (this
+  PC's `~/.cargo/config.toml`), cargo writes the tag into the build directory
+  (`D:\cargo-build\...`) and `target\` has none, so `target\release\mdview.exe` counts as an
+  installed copy: started with a session (no `--no-session`), it runs `clean_up` in
+  `target\release` and checks GitHub at launch, and Update would try to replace it. Every
+  `--no-session` start (all shots, tests and measurements) skips the updater. The test
+  `a_cargo_build_does_not_update_itself` still passes only because a test binary runs from the
+  build directory, which has the tag. **Fixed by the toolkit's #359, in the pin `ce0a195`** (see
+  the section above): cargo's lock file in the profile folder (`target\release\.cargo-lock`,
+  which cargo opens on every build) now marks a cargo build as well as the tag, so a development
+  build stops cleaning up and checking at launch. Nothing in mdview worked around it.
+- **Shots**: 210 at both pins (`tests/shots.sh`, `shots-check.sh` 158 wanted, 0 bad); 207
+  byte-identical; the three that differ are explained above (`emoji-light`, 167 pixels around the
+  keycap; the two focus shots, the box's border).
+- **Measured** (`docs/measurements/2026-12-11-toolkit-2ce2ec5-against-7613c96.md`, on a busy PC):
+  private memory 26.0 MiB at both pins, no CPU at idle, scroll frame level; the first frame
+  could not be judged on the loaded machine, level between the builds. `mdview.exe` 10,409,984
+  to 11,026,944 bytes (+5.9 %).
+- **New shot flag** `--focus-setting <id>`: Settings with a row focused and left as it is (section
+  3's table; refused together with `--flip-setting`; tests
+  `a_shot_focuses_the_settings_row_it_names_and_refuses_one_that_is_not_there`,
+  `the_focused_settings_row_takes_the_keyboard_and_keeps_its_text`).
+- **New fixture and shots** `fixtures/italic.md`, `italic-light`, `italic-dark`: italic Latin,
+  Greek and Cyrillic (Segoe UI's own italic), and Japanese, Chinese, Korean, a keycap and symbols
+  in faces without an italic, which lean from this pin (#238); at `7613c96` those stood upright.
+  The new file is one more row in the Files pane of `fixtures/`, so ten shots that show that
+  pane (`files-pane`, `both-panes`, `files-turn*`, `folder-search-*`, `notes-switch-files-*`)
+  move by one row from this commit on, and folder search counts 29 files, not 28.
+- **The update manifest's `size` key** (toolkit `cbd6dae9`) must not be written while 1.3.0 or
+  older copies update from it: they refuse the whole manifest. See `docs/UPDATE.md`, "Manifest";
+  both manifest scripts refuse unknown lines, and `release_manifest.rs` checks the release's.
+- Not verified: a real window by hand; Linux and macOS (CI only); the real updater swaps on any
+  system; whether `updater::tests::a_cargo_build_does_not_update_itself` now passes on cargo 1.100
+  (the toolkit's `cargo_built` knows 1.100's `build/<package>/<hash>/out` layout; not tried).
+  At the time, the toolkit's `docs/CATALOGUE.md` named mdview at `7613c96`.
+
+## Release 1.3.0 (2026-11-30, released)
 
 On the owner's word (2026-11-30): "make a new release with directwrite and everything else".
 Branch `release/1.3.0`: the version moves to 1.3.0 (`Cargo.toml`, `Cargo.lock`, the PKGBUILD and
 the Inno Setup script) over `main` at `10f0fbc`, which holds the toolkit pin `7613c96` (#12,
 DirectWrite on Windows) and the setting "Load local network images" (#13, #14), both below. See
 [the 1.3.0 release notes](release-notes/1.3.0.md) and
-`docs/measurements/2026-11-30-1.3.0-against-1.2.2.md`. Released is still 1.2.2: no tag is pushed
-until the owner says so, after `ci` is green on `main` with this merged.
+`docs/measurements/2026-11-30-1.3.0-against-1.2.2.md`. It was subsequently released.
 
-## Images from this PC or the local network: a setting (2026-11-30, #13, label in #14, not released)
+## Images from this PC or the local network: a setting (2026-11-30, #13, label in #14, released in 1.3.0)
 
 **Decision (the owner, through the apps session, 2026-11-30): "Allow, behind a setting."** The
 toolkit's R3 rule in `mdshared-fetch` (`7d429d1`, in the pin `7613c96`) refuses a document's image
@@ -39,7 +756,7 @@ is the one setter; the workspace's tests no longer switch the rule off for every
 remote-bar test turns the setting on, and `a_loopback_image_waits_for_the_setting_and_for_the_documents_permission`
 shows the 127.0.0.1 image refused with it off and loaded with it on.
 
-## Toolkit pin 7613c96 (2026-11-30, branch `deps/toolkit-7613c96`, not released)
+## Toolkit pin 7613c96 (2026-11-30, branch `deps/toolkit-7613c96`, released by 1.4.0)
 
 The pin moves from `84c0fc8` to `7613c96`, the toolkit's main after TS6 (#119), R3 (#115, #114),
 the text area (#111), background windows (#112) and the popup pointer (#125). Done at the
@@ -68,16 +785,16 @@ the apps session's (mdapps) asking, not for a release. What came with it that to
 - The toolkit's deprecations in this range (`TextField` and `Palette` methods) are not used by
   mdview since 1.2.2: no new warning at `-D warnings`.
 
-CI pins Rust 1.99.1 and every check above was run with `cargo +1.99.1`. On cargo 1.100 (this
-PC's default) `updater::tests::a_cargo_build_does_not_update_itself` fails, on `main` too, not
-because of the pin: 1.100 puts a test binary in `release/build/mdview/<hash>/out/`, not
-`deps/`, and `installed_files` takes that for an install. It passes on 1.99.1; see "Known
-gaps" below.
+CI pins Rust 1.99.1 and every check above was run with `cargo +1.99.1`. At this pin, on cargo 1.100
+(this PC's default) `updater::tests::a_cargo_build_does_not_update_itself` failed: 1.100 puts a
+test binary in `release/build/mdview/<hash>/out/`, and `installed_files` then went by the
+folder's name. From the pin `2ce2ec5` it goes by cargo's layout and `CACHEDIR.TAG` instead; see
+that section above and "Known gaps" below.
 
 ## Release 1.2.2 (2026-11-28, released)
 
 mdview 1.2.2 is released: tag `v1.2.2` at `cf22524`, `ci` green on that commit, the release
-workflow passed, and it is the latest release on GitHub; released with mdedit 1.6.2 on the
+workflow passed; released with mdedit 1.6.2 on the
 owner's word ("make a release"). Measured against 1.2.1 on the published zips: no change
 (`docs/measurements/2026-11-28-1.2.2-against-1.2.1.md`).
 
@@ -1945,6 +2662,7 @@ Unset `MDV_ENGINE` for a smoke test of sibling discovery.
 | `--scroll-steps n` | Open a real window, wait until the page is refined, scroll n wheel steps, log timings, exit |
 | `--zoom-diagram N`, `--zoom-level F`, `--zoom-pan X,Y` | Open the N-th diagram (from 1) of the first document in the zoom view, at F device px per raster px (default 1.0, twice the page's size) and panned to X,Y (logical px), for a shot |
 | `--update-bar available\|installing\|installed\|installed-plain` | Show the update bar at that stage with a made-up version, for a shot |
+| `--dialog settings --focus-setting <id>` | Settings with the row of that id (`settings.rs`) focused and left as it is: a text row takes the keyboard, for a shot of its focus look. Not with `--flip-setting` (the shot exits with 2) |
 | `--check-update` | Look for a newer version as the app would, print the answer, exit. No window |
 
 ```sh
@@ -2002,6 +2720,7 @@ the renderer's font context, so system fonts are enumerated once.
 | Module | What is in it |
 |---|---|
 | `workspace.rs` | All tab, document, session, find, selection, link, scroll, outline, remote-image and status logic, headless and unit-tested. Ported from the Qt shell's `shell.rs`. One shared `DocumentRenderer`; only the active tab is laid out |
+| `workspace/load.rs` | Reading and parsing a tab's file on a worker (the toolkit's `job::Job`) in a window, in-line in a shot or a test; what a finished, failed or replaced load does; the first frame's wait |
 | `app.rs`, `app/input.rs`, `app/commands.rs` | State, region compose and present, the winit handler, pointer and key handling, every `CommandId`, wakes and timers |
 | `app/tests.rs` | A headless `App` at 1280x800 driven through the real handlers |
 | `chrome.rs`, `panes.rs`, `page.rs`, `overlays.rs` | Title row and command bar; Files and Outline panes and the overlay scrollbar; page blit, find and selection overlays, missing-file banner, remote-image bar, empty state; menus, dialogs, toast, link hint, tooltips |
@@ -2593,11 +3312,16 @@ and the showcase's two decodes separately.
 - Table `colspan`/`rowspan` are laid out up to 200 columns. Highlighting covers fenced blocks only.
 - No bundled fonts, so the golden compare runs on Windows only and Linux metrics differ.
 - Any image format other than PNG, JPEG, GIF, WebP and SVG keeps its placeholder.
-- On cargo 1.100 `updater::tests::a_cargo_build_does_not_update_itself` fails (2026-11-30): the
-  test binary is built into `release/build/mdview/<hash>/out/`, and `installed_files`, which
-  looks for `release`, `debug` or `deps` as the folder's name, takes it for an installed copy.
-  It passes on 1.99.1, the toolchain CI pins. The toolkit's `installed_files` is the place to
-  fix it (it is the same on `main`).
+- **A cargo build can count as installed** (from the toolkit pin `2ce2ec5`, 2026-12-11).
+  `installed_files` tells a cargo build by cargo's layout (`<profile>`, `deps`, `examples`, and
+  cargo 1.100's `build/<package>/<hash>/out`) and cargo's `CACHEDIR.TAG` in the target directory
+  above it, no longer by the folder's name. With a global `build-dir` (this PC) the tag is in the
+  build directory, not in `target\`, so `target\release\mdview.exe` started with a session
+  acts as an installed copy (launch cleanup in `target\release`, an update check, an Update
+  that would replace it). Start development builds with `--no-session`. A toolkit fix is being
+  made at the time; this gap was recorded at that pin. `a_cargo_build_does_not_update_itself` passes on 1.99.1
+  (its binary runs from the build directory, which has the tag); on 1.100 it was not tried at
+  this pin (it failed at `7613c96`, when the rule was the folder's name).
 
 ## 12. Linux: what exists for the KDE run
 

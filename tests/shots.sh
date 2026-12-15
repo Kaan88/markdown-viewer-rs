@@ -60,6 +60,9 @@ shot everything-light --light --size 1280x800 "$fx/everything.md"
 shot everything-dark --dark --size 1280x800 "$fx/everything.md"
 shot tables-light --light "$fx/tables.md"
 shot emoji-light --light --size 900x700 "$fx/emoji.md"
+# Italic in faces with no italic of their own (CJK, Arabic, symbols): synthesised slant (toolkit #238).
+shot italic-light --light --size 900x600 "$fx/italic.md"
+shot italic-dark --dark --size 900x600 "$fx/italic.md"
 shot math-dark --dark "$fx/math.md"
 shot diagrams-light --light --size 1280x1000 "$fx/diagrams.md"
 shot html-extras-dark --dark "$fx/html-extras.md"
@@ -75,18 +78,30 @@ shot empty-dark --dark
 # Every menu, in both themes where it matters; `cascade` is Open recent beside the main menu.
 shot menu-main-light --light --menu main "$fx/showcase.md"
 shot menu-main-dark --dark --menu main "$fx/showcase.md"
+shot menu-main-contrast-light --light --menu main --menu-contrast "$fx/showcase.md"
+shot menu-main-contrast-dark --dark --menu main --menu-contrast "$fx/showcase.md"
+shot menu-main-unjoined-light --light --size 1000x320 --menu main "$fx/showcase.md"
+shot menu-main-unjoined-dark --dark --size 1000x320 --menu main "$fx/showcase.md"
 shot menu-main-keys --light --menu main-keys "$fx/showcase.md"
 shot menu-recent --light --menu recent "$fx/showcase.md" "$fx/tables.md" "$fx/math.md"
+shot menu-recent-dark --dark --menu recent "$fx/showcase.md" "$fx/tables.md" "$fx/math.md"
+shot menu-recent-contrast-light --light --menu recent --menu-contrast "$fx/showcase.md" "$fx/tables.md"
+shot menu-recent-contrast-dark --dark --menu recent --menu-contrast "$fx/showcase.md" "$fx/tables.md"
 shot menu-cascade-light --light --menu cascade "$fx/showcase.md" "$fx/tables.md"
 shot menu-cascade-dark --dark --menu cascade "$fx/showcase.md" "$fx/tables.md"
 shot menu-tab --dark --menu tab "$fx/showcase.md" "$fx/tables.md"
 shot menu-tab-light --light --menu tab "$fx/showcase.md" "$fx/tables.md"
 shot menu-page --light --menu page "$fx/showcase.md"
 shot menu-find --light --find the --menu find "$fx/showcase.md"
-# The main menu 21 ms into its fade-in, about half there and 3 px above its place (the only
-# shots that move: --menu-at runs the motion on a clock set by hand).
+# Menus are frosted (toolkit #349): the page's context menu over a heading and a table, the text
+# under it blurred and tinted, in both themes.
+shot menu-frosted-light --light --size 1000x700 --menu page "$fx/everything.md"
+shot menu-frosted-dark --dark --size 1000x700 --menu page "$fx/everything.md"
+# The joined main menu 21 ms into its fade-in. The tab and menu fade in place together.
 shot menu-main-fading-light --light --menu main --menu-at 21 "$fx/showcase.md"
 shot menu-main-fading-dark --dark --menu main --menu-at 21 "$fx/showcase.md"
+shot menu-main-pointer-hover-light --light --menu main --menu-hover-at 16 "$fx/showcase.md"
+shot menu-main-pointer-hover-dark --dark --menu main --menu-hover-at 16 "$fx/showcase.md"
 
 # Toasts: one at rest; one 50 ms into its entrance (part way in, below its place); a second
 # one pushed 200 ms in: the first has lifted out of its way (167 ms) and the second is coming
@@ -101,6 +116,27 @@ shot toasts-stacked-light --light --toast "Copied" --toast "Link copied" "$fx/sh
 # Three toasts in a short window: the one that would reach above the page is left out.
 shot toasts-short-light --light --size 520x220 --toast "Copied" --toast "Link copied" --toast "Code copied" "$fx/showcase.md"
 shot toasts-short-dark --dark --size 520x220 --toast "Copied" --toast "Link copied" --toast "Code copied" "$fx/showcase.md"
+# The toolkit's toast (overlay::Toast): a tick on a copy, a warning on a link that could not be
+# opened, and the link after an export ("Show in folder") and after adding to the library ("Open").
+shot toast-done-light --light --toast "Copied" --toast-kind done "$fx/showcase.md"
+shot toast-done-dark --dark --toast "Copied" --toast-kind done "$fx/showcase.md"
+shot toast-warn-light --light --toast "Could not open https://example.com/a-page" --toast-kind warn "$fx/showcase.md"
+shot toast-warn-dark --dark --toast "Could not open https://example.com/a-page" --toast-kind warn "$fx/showcase.md"
+shot toast-export-light --light --toast "Exported to showcase.html" --toast-kind export "$fx/showcase.md"
+shot toast-export-dark --dark --toast "Exported to showcase.html" --toast-kind export "$fx/showcase.md"
+shot toast-library-light --light --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
+shot toast-library-dark --dark --toast "“Showcase” is in Reading now." --toast-kind library "$fx/showcase.md"
+for theme in light dark; do
+    shot "toast-library-busy-$theme" --"$theme" --toast-kind warn \
+        --toast "The notes library is busy. Try again in a moment." "$fx/showcase.md"
+    shot "toast-open-log-busy-$theme" --"$theme" --toast-kind warn \
+        --toast "The notes library is busy. This open was not logged." "$fx/showcase.md"
+    shot "toast-listing-copy-$theme" --"$theme" --toast-kind warn \
+        --toast "Added to Work.md. Could not remove the original from Personal.md. Check both groups." "$fx/showcase.md"
+done
+# A tab whose file is still being read on the worker: its name on the tab, its page empty.
+shot loading-light --light --size 1280x800 --loading "$fx/showcase.md"
+shot loading-dark --dark --size 1280x800 --loading "$fx/showcase.md"
 
 # Every dialog.
 shot dialog-about-dark --dark --dialog about "$fx/showcase.md"
@@ -135,6 +171,10 @@ for theme in light dark; do
     shot "settings-switch-sliding-$theme" --"$theme" --dialog settings --flip-setting 5 --motion-at 67 "$fx/showcase.md"
 done
 shot settings-switch-turned-light --light --dialog settings --flip-setting 5 "$fx/showcase.md"
+# The Appearance page with the keyboard in the "Page font" box (id 10, empty, placeholder
+# "Default"): the toolkit's focus look of a settings text row, in both themes.
+shot settings-font-focus-light --light --dialog settings --focus-setting 10 "$fx/showcase.md"
+shot settings-font-focus-dark --dark --dialog settings --focus-setting 10 "$fx/showcase.md"
 # The Reading page's "Load images from this PC or local network" (id 36, off by default: the
 # settings-reading-* shots show it off) turned on, in both themes and at the smallest size.
 for theme in light dark; do
@@ -342,6 +382,14 @@ shot zoom-diagram-pan-dark --dark --size 1280x800 --zoom-diagram 1 --zoom-level 
 shot zoom-diagram-2x-light --light --scale 2.0 --size 1280x800 --zoom-diagram 1 "$fx/wide-diagram.md"
 shot zoom-diagram-2x-dark --dark --scale 2.0 --size 1280x800 --zoom-diagram 1 "$fx/wide-diagram.md"
 
+# Pictures in list items: the cap draws a wide screenshot no wider than the item's text, at
+# most 400 px, its shape kept (the badge is smaller than the cap and unchanged); and the zoom
+# view the click on the capped picture opens, the file whole.
+shot list-picture-light --light --size 900x700 "$fx/list-pictures.md"
+shot list-picture-dark --dark --size 900x700 "$fx/list-pictures.md"
+shot list-picture-zoom-light --light --size 1280x800 --zoom-picture 1 "$fx/list-pictures.md"
+shot list-picture-zoom-dark --dark --size 1280x800 --zoom-picture 1 "$fx/list-pictures.md"
+
 # More HTML and notes: a wrapping ruby base, a figure with its margin, `<abbr title>` (and its hover card).
 shot render-more-light --light --size 640x640 "$fx/render-more.md"
 shot render-more-narrow-light --light --size 430x560 "$fx/render-more.md"
@@ -357,7 +405,7 @@ mkdir -p "$root/target"
 mkdir "$nl"
 notes_scratch="$nl"
 abs() { (cd "$1" && (pwd -W 2>/dev/null || pwd)); }
-mkdir -p "$nl/full" "$nl/one" "$nl/empty" "$nl/small"
+mkdir -p "$nl/full" "$nl/one" "$nl/empty" "$nl/small" "$nl/sorted"
 cp -r "tests/notes-library/." "$nl/full/"
 cp -r "tests/notes-library/." "$nl/one/"
 rm -f "$nl/one/Work.md"
@@ -370,9 +418,42 @@ full="$(notes_settings s-full "$(abs "$nl/full")")"
 one="$(notes_settings s-one "$(abs "$nl/one")")"
 empty="$(notes_settings s-empty "$(abs "$nl/empty")")"
 nowhere="$(notes_settings s-nowhere "$(abs "$nl")/not-made")"
+# A copy with a sort chosen for it (`library.ini`): the sort menu's shot ticks "Last changed";
+# the other shots keep the library as it reads with no such file (Manual).
+sorted="$(abs "$nl/sorted")"
+cp -r "$nl/full/." "$sorted/"
+printf '[library]\nsort=changed\n' >"$sorted/library.ini"
+# The age at a note row's end is the file's time against the run's now, so each note's file
+# gets a fixed time, in the middle of a bucket of `fmt::age`, and the pane's shots draw the
+# same words every run ("2 h", "3 d", "20 d", "1 mo", "2 y"; Roadmap "1 h", so the Last-changed
+# pane leads with Work, the group with the newest note).
+touch_at() { # Unix timestamp, file
+    if [[ "$(uname -s)" == Darwin ]]; then
+        # BSD touch's -d accepts an ISO date, not a Unix timestamp.
+        local stamp
+        stamp="$(date -u -r "$1" +%Y%m%d%H%M.%S)"
+        TZ=UTC touch -t "$stamp" "$2"
+    else
+        touch -d "@$1" "$2"
+    fi
+}
+notes_ages() { # library-folder
+    local t; t="$(date +%s)"
+    touch_at "$((t - 5400))"     "$1/Work/Roadmap.md"
+    touch_at "$((t - 9000))"     "$1/Personal/Budget.md"
+    touch_at "$((t - 302400))"   "$1/Personal/Taxes.md"
+    touch_at "$((t - 1771200))"  "$1/Personal/Japan.md"
+    touch_at "$((t - 3801600))"  "$1/Personal/Lisbon.md"
+    touch_at "$((t - 69120000))" "$1/Personal/Packing.md"
+}
+notes_ages "$nl/full"
+notes_ages "$nl/sorted"
+sorted_settings="$(notes_settings s-sorted "$sorted")"
 for theme in light dark; do
     # The face, with a note of the library open (its row selected); a group folded is in the unit test.
     MDEDIT_SETTINGS="$full" shot "notes-pane-$theme" --"$theme" --files --notes "$nl/full/Personal/Budget.md"
+    MDEDIT_SETTINGS="$full" shot "notes-closing-$theme" --"$theme" --files --notes --notes-closing \
+        --toast-kind warn --toast "The notes library is busy. Try again in a moment." "$nl/full/Personal/Budget.md"
     MDEDIT_SETTINGS="$full" shot "notes-pane-min-$theme" --"$theme" --size 520x360 --files --notes "$nl/full/Personal/Budget.md"
     # The Files face beside it, with the two switches in its head.
     MDEDIT_SETTINGS="$full" shot "notes-switch-files-$theme" --"$theme" --files --folder "$fx" "$fx/showcase.md"
@@ -386,5 +467,13 @@ for theme in light dark; do
     MDEDIT_SETTINGS="$full" shot "menu-library-groups-$theme" --"$theme" --menu library "$fx/showcase.md"
     MDEDIT_SETTINGS="$full" shot "menu-page-library-$theme" --"$theme" --menu page "$fx/showcase.md"
     MDEDIT_SETTINGS="$full" shot "palette-notes-$theme" --"$theme" --palette "" "$fx/showcase.md"
+    # The sorts, from the head's button, with "Last changed" ticked (library.ini above).
+    MDEDIT_SETTINGS="$sorted_settings" shot "menu-notes-sort-$theme" --"$theme" --files --notes --menu notes-sort "$sorted/Personal/Budget.md"
+    MDEDIT_SETTINGS="$sorted_settings" shot "menu-notes-sort-contrast-$theme" --"$theme" --files --notes --menu notes-sort --menu-contrast "$sorted/Personal/Budget.md"
+    # The pane in the sort the library was left in: the age at a note row's right end, greyed.
+    MDEDIT_SETTINGS="$sorted_settings" shot "notes-pane-sorted-changed-$theme" --"$theme" --files --notes "$sorted/Personal/Budget.md"
+    # A note held between the pane's rows in the Manual sort: the drop line where it would land,
+    # the held row's ghost over the rows, and the pane rows as they stand.
+    MDEDIT_SETTINGS="$full" shot "notes-drag-$theme" --"$theme" --files --notes --notes-drag Taxes "$nl/full/Personal/Budget.md"
 done
 ls "$out" | wc -l

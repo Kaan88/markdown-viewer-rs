@@ -183,8 +183,9 @@ impl PaletteState {
         ];
         let mut listed = Vec::new();
         if let Some(n) = notes
-            && let Some(library) = n.library()
+            && let Some(library) = n.shown()
         {
+            // The library as shown, in the sort chosen for it: its notes come in that order.
             let (more, these) = library_notes(library, |p| n.resolved(p));
             groups.extend(more);
             listed = these;
@@ -298,6 +299,15 @@ impl PaletteState {
     /// What the entry with this id does.
     pub fn target(&self, id: u32) -> Option<&Target> {
         self.targets.get(id as usize)
+    }
+
+    /// The notes as listed, title and hint, for the tests.
+    #[cfg(test)]
+    pub fn listed_notes(&self) -> Vec<(String, String)> {
+        self.notes
+            .iter()
+            .map(|n| (n.title.clone(), n.hint.clone()))
+            .collect()
     }
 
     /// Puts `query` in the box (a row of the `?` list) and lists what it asks for.

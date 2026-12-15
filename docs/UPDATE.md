@@ -48,7 +48,8 @@ code; mdview supplies its name, manifest address and file names.
 | `bins/mdv-app/src/updater.rs` | `APP`: mdview's name, version, manifest address, engine name and installed-apps key |
 | `bins/mdv-app/src/workspace.rs` ("updates") | Holds the `Updates`, remembers the time of the last look in the session |
 | `bins/mdv-app/src/page.rs` `draw_update_bar`, `overlays.rs` (About) | Where the bar and the two buttons are placed and hit |
-| `bins/mdv-app/src/app/commands.rs` | The threads (`mdview-update`) and their `Wake::Update` answers; `restart_into_update` sets `App::restart` and exit, and `run()` starts the new file after the window is dropped |
+| `bins/mdv-app/src/app/commands.rs` | The threads (`mdview-update`) and their `Wake::Update` and `Wake::Installed` answers; `App::update_session` (the guarded session, below); `restart_into_update` sets `App::restart` and exit, and `run()` starts the new file after the window is dropped |
+| shared `mdshared-app/src/updater/guarded.rs` | `Guarded`, the updater's session for one process (from the 1.4.0 code on): made once from `installed_files`, it takes the installation's lock for every write (launch clean-up, Update, `--install-update`) and installs only over the installation the process started from. Its refusals (`InstallError::Busy`, `InstallerRequired`, `InstallationChanged`) are said in mdview's words (`updater::refusal`) |
 
 ## Manifest
 
@@ -74,6 +75,18 @@ names limited to `[A-Za-z0-9._-]`, unknown or duplicate keys reject the whole ma
 in-place update needs both files. A pre-release version is offered only to a build that is older
 by SemVer precedence.
 
+**Never write `size` while older copies must update (a trap since toolkit `2ce2ec5`).** The
+toolkit's reader from `cbd6dae9` (2026-11-30) on accepts an optional `P.size: <bytes>` per
+platform. mdview 1.3.0 and every older copy (toolkit `7613c96` and before) do not know that key,
+and an unknown key rejects the whole manifest: a manifest with one `size` line would leave every
+such copy unable to update, with no message but a failed check. `packaging/write-manifest.sh` and
+`packaging/macos/write-manifest.sh` do not write it, and the first refuses any line it does not
+know. Add `size` only once no installed copy older than the toolkit pin that reads it is expected
+to update through this manifest (in practice: never in `mdview-update.txt`, which every older copy
+reads; a new manifest file read only by newer copies, as mdedit's `mdedit-update-2.txt`, could
+carry it). `bins/mdv-bench/tests/release_manifest.rs` checks the release's own manifest for a key
+1.3.0 refuses (`keys_older_copies_read`) in the release job.
+
 **Integrity.** The binaries are not code-signed and will not be (the user's decision), so the
 SHA-256 in the manifest is the only integrity check, and the manifest's own authenticity rests on
 TLS to GitHub. A download that does not match its hash is discarded and nothing is replaced.
@@ -95,6 +108,21 @@ TLS to GitHub. A download that does not match its hash is discarded and nothing 
 
 A window of the old version that is still open when a second update arrives keeps `mdview.exe.old`
 locked; that update fails cleanly and can be tried again once the old window is closed.
+
+**The guarded session (from the 1.4.0 code on, toolkit CS19).** Each mdview process makes one
+`updater::Guarded` the first time it needs it (at launch for a window with a session, else at
+Update) and keeps it. On Windows it notes the identity of the installed `mdview.exe`; the
+launch clean-up, Update and `--install-update` then work under one lock file beside the
+executable (`mdview.exe.lck`), and check the identity again under it before staging. So two
+mdview windows cannot stage over each other, and a window older than the installation (another
+window updated it, or it was reinstalled) installs nothing. What the reader is told: "Another
+mdview is installing an update. Try again in a moment.", "This copy of mdview cannot update
+itself. Run the mdview installer to update it." (the account cannot write the lock), "mdview was
+updated or reinstalled since this window opened. Close and reopen mdview to update."; the
+update stays offered. A clean-up that finds the installation busy or changed leaves its
+leftovers for a later launch. On macOS the session compares the `.app` bundle the same way; on
+Linux the AppImage updater checks the running image as before. Not run here: a real update
+under the guarded session (the tests feed the window its typed answers).
 
 ## Publishing a release
 
@@ -170,6 +198,20 @@ newer"). The Linux manifest entry (`linux-x86_64.asset/url/sha256`) is written b
 `packaging/write-manifest.sh` (see below); an update of a real AppImage from a published release
 has not run. The release test (`the_release_scripts_write_a_manifest_this_build_reads`) runs on
 both systems.
+
+## macOS
+
+A Mac build reads its own manifest, `mdview-update-macos.txt` (`docs/MACOS.md`), and replaces
+the whole `mdview.app` bundle: the new bundle is checked, the bundle is locked and the two are
+exchanged in one step (`renamex_np` with `RENAME_SWAP`), so the installed path always holds an
+app. **From the 1.4.0 code on, an update that cannot make that one-step swap fails** (the owner's
+rule, 2026-12-11): mdview turns on the toolkit's `mdshared-app` feature `exchange-required` for
+macOS (`bins/mdv-app/Cargo.toml`, a `cfg(target_os = "macos")` entry). On a volume that cannot
+exchange two folders, the default would fall back to two renames, with a moment when no app is
+at the installed path; with the feature the update fails, nothing is changed, the installed
+bundle stays and the bar offers the update again. Checked on Windows with `cargo tree` (the
+feature is on for both Mac targets and off for Windows and Linux); not built or run on a Mac
+here.
 
 ## Releasing from Linux
 
