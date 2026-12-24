@@ -10,6 +10,9 @@
 # (manifest: 1, https only, at most 8 KiB, notes at most 1024 bytes without control characters).
 # Windows carries the engine keys (the engine is a second file); Linux carries none, the engine is
 # inside the AppImage. The manifest is written to DIR/mdview-update.txt.
+# Never add a `size` key (`P.size`, accepted by the toolkit's reader since cbd6dae9): mdview
+# 1.3.0 and older refuse the whole manifest at a key they do not know, so every such copy would
+# stop updating. The check for unexpected lines below refuses it; see docs/UPDATE.md, "Manifest".
 set -euo pipefail
 
 slug=Kaan88/markdown-viewer-rs

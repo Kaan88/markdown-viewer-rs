@@ -5,6 +5,10 @@
 # URLs where GitHub serves the assets of tag v<version>.
 #
 #   packaging/macos/write-manifest.sh APP SLUG VERSION NOTES-LINE OUT-DIR ARM64-ZIP X86_64-ZIP
+#
+# Never add a `size` key (`P.size`, accepted by the toolkit's reader since cbd6dae9): builds
+# before that reader (mdview 1.3.0 and older) refuse the whole manifest at a key they do not
+# know. The check for unexpected lines below refuses it; see docs/UPDATE.md, "Manifest".
 set -euo pipefail
 app="$1" slug="$2" version="$3" notes="$4" out="$5" arm="$6" x64="$7"
 fail() { echo "macos write-manifest: $*" >&2; exit 1; }
@@ -31,6 +35,8 @@ mkdir -p "$out"
 } > "$manifest"
 [ "$(wc -c < "$manifest")" -le 8192 ] || fail "manifest larger than 8 KiB"
 grep -q "^version: $version$" "$manifest" || fail "version does not match"
+unknown="$(grep -Ev '^(manifest|version|notes|macos-(aarch64|x86_64)\.(asset|url|sha256)): ' "$manifest" || true)"
+[ -z "$unknown" ] || fail "unexpected lines: $unknown"
 for pair in "macos-aarch64 $arm" "macos-x86_64 $x64"; do
     set -- $pair
     grep -qx "$1.sha256: $(sha "$2")" "$manifest" || fail "$1.sha256 does not match $2"

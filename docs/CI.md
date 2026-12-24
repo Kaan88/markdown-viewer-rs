@@ -1,6 +1,6 @@
 # CI and releases (GitHub Actions)
 
-Two workflows live in `.github/workflows/`. Nothing here needs a secret: the repository, the
+Four workflows live in `.github/workflows/`. Nothing here needs a secret: the repository, the
 forks of winit and softbuffer and the shared crates are all public, and the release job uses the
 default `GITHUB_TOKEN`.
 
@@ -9,7 +9,10 @@ default `GITHUB_TOKEN`.
 Runs on a push to `main`, on every pull request, and by hand (`workflow_dispatch`). A newer run of
 the same branch cancels the older one. Permissions: `contents: read`.
 
-The checks run on Linux, native Windows with MSVC, and both macOS architectures:
+The checks run on Linux, native Windows with MSVC, and macOS: Apple Silicon always, Intel only
+on a push to `main` and by hand, since GitHub queues `macos-15-intel` for an hour or more and the
+toolkit does the same (the owner, 2026-12-11). When the macOS queue is stuck, the same steps run
+on the owner's MacBook at the exact commit:
 
 1. `cargo fmt --all --check`
 2. `cargo clippy --release --workspace --all-targets -- -D warnings`
@@ -30,6 +33,20 @@ The Rust toolchain is pinned in the workflows (`RUST_TOOLCHAIN`, 1.99.1) with
 whatever Rust is installed. `Swatinem/rust-cache` caches the registry and `target`. The Linux job
 installs the system packages the build links against (the list of `packaging/linux/Dockerfile`).
 
+## audit.yml and the pinned actions
+
+`audit` runs `cargo audit` (cargo-audit 0.23.0, a prebuilt binary installed by
+`taiki-e/install-action`, itself pinned by commit) on `Cargo.lock` against the RustSec advisory
+database. It runs on a push to `main`, on every pull request and every Monday, and by hand; it is
+a separate workflow so the weekly run does not start the build matrix. An advisory fails the run.
+Do not silence one: update the crate, or, for an advisory that does not apply, ignore it in
+`.cargo/audit.toml` with the reason in a comment. cargo-audit's version is in `audit.yml`; move it
+by hand.
+
+Every `uses:` in every workflow is pinned to a full commit SHA with the tag in a trailing comment
+(`dtolnay/rust-toolchain` to a commit of `master`; the toolchain comes from its `toolchain:` input).
+Dependabot's `github-actions` entry moves the SHAs. When adding an action, pin it the same way.
+
 ## release.yml: the release
 
 Triggered by pushing a tag `v*`, and by hand with `workflow_dispatch` (input `publish`, default
@@ -42,7 +59,7 @@ of `Cargo.toml`, before anything is built.
 | `linux` | ubuntu-latest | `packaging/linux/build-packages.sh` builds the AppImage, tar.gz, deb, rpm and PKGBUILD from the same glibc 2.31 build. `tests/linux-tarball-smoke.sh` installs into a temporary prefix, requires a diagram raster through `bin/mdview` with no engine override, then verifies removal of the link and both `lib/mdview/` binaries while preserving an unrelated public engine. |
 | `macos` | macos-15, macos-15-intel | Builds `mdview.app` with `packaging/macos/make-bundle.sh` (ad-hoc signature, checked with `codesign --verify`) and zips it as `mdview-<version>-macos-aarch64.zip` and `-x86_64.zip`. |
 | `attach` | ubuntu-latest | Only for a manual run with `attach_macos_to: v<version>` (then `windows`, `linux` and `publish` are skipped): adds the two macOS zips and `mdview-update-macos.txt` to that existing release, and the macOS paragraph to its text. |
-| `publish` | ubuntu-latest | Needs `windows`, `linux` and `macos`. Also writes `mdview-update-macos.txt` (`packaging/macos/write-manifest.sh`) and adds the macOS paragraph (`packaging/macos/release-notes.md`) to the release text. Writes `mdview-update.txt` with both platforms (`packaging/write-manifest.sh`: the Windows entry names the native exes the `windows` job built and carries the engine keys, the Linux entry the AppImage), checks every hash against its file, writes `hub.txt` for Hub (`tools/write-hub-txt.ps1`, a copy of the script in the Hub repository; it fails the job on anything Hub's parser would refuse) and the notes file it names with `-NotesFile` (`mdview-<version>-release-notes.md`, a copy of `notes/release-notes.md`, the release text; the step fails over 64 KiB), runs the repo's manifest test (`cargo test --release --locked -p mdv-bench --test release_manifest`) against the assembled `target/release-files-all/`, and, only for a tag or `publish: true`, runs `gh release create v<version>` at the tagged commit with all assets, marked latest. This is the only job with `contents: write`. |
+| `publish` | ubuntu-latest | Needs `windows`, `linux` and `macos`. Also writes `mdview-update-macos.txt` (`packaging/macos/write-manifest.sh`) and adds the macOS paragraph (`packaging/macos/release-notes.md`) to the release text. Writes `mdview-update.txt` with both platforms (`packaging/write-manifest.sh`: the Windows entry names the native exes the `windows` job built and carries the engine keys, the Linux entry the AppImage), checks every hash against its file, runs the repo's manifest test (`cargo test --release --locked -p mdv-bench --test release_manifest`) against the assembled `target/release-files-all/`, and, only for a tag or `publish: true`, runs `gh release create v<version>` at the tagged commit with all assets, marked latest. This is the only job with `contents: write`. |
 
 The release text is `docs/release-notes/<version>.md` when that file exists (its first non-empty
 line is also the manifest's one-line note, which the update bar shows), else a default line.
@@ -75,8 +92,6 @@ version is that release's.
 | `mdview-<version>-1.x86_64.rpm` | Fedora, openSUSE, RHEL and derivatives. |
 | `PKGBUILD` | Arch: `makepkg -si` in a folder holding it; installs the tar.gz. |
 | `mdview-update.txt` | The update manifest (Windows and Linux entries). |
-| `hub.txt` | What Hub, the launcher and updater, reads: the version, the Windows files with their hashes, and `notes.file`. |
-| `mdview-<version>-release-notes.md` | The full release notes of that version (the text of the release, at most 64 KiB), named by `notes.file` in `hub.txt`; Hub's release notes page fetches it. |
 | `mdview-<version>-macos-aarch64.zip`, `mdview-<version>-macos-x86_64.zip` | `mdview.app` for Apple Silicon and Intel Macs, macOS 12 or later; ad-hoc signed only, so opened with right-click, Open the first time. |
 | `mdview-update-macos.txt` | The manifest the macOS builds read: they download the zip and replace their bundle with it. |
 

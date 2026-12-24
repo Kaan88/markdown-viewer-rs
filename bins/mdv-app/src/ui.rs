@@ -2,14 +2,15 @@
 //! is over, what is being dragged, which popup or dialog is open, the panes and the find box.
 //! Drawing code reads it; the event loop in `app.rs` changes it.
 
-use crate::gfx::{Painter, Rect};
+use crate::gfx::{Face, Painter, Rect};
 use crate::keys::{KeyName, Mods};
 use crate::menu::Menu;
 use crate::textfield::TextField;
 use crate::theme::Palette;
 use crate::tree::{FileTree, new_tree};
 use mdshared_ui::anim::Animator;
-use mdshared_ui::menu::Entrance;
+use mdshared_ui::menu::{Entrance, Glass, Look};
+use mdshared_ui::scroll::BarPointer;
 use mdshared_ui::submenu::{Cascade, Outcome};
 use mdview::commands::CommandId;
 use mdview_render::SourceKind;
@@ -102,6 +103,8 @@ pub enum Hit {
     PaneFace(usize),
     /// A row of the Notes face.
     NotesRow(usize),
+    /// The Notes face's button that opens the menu of sorts.
+    NotesSort,
     /// The Notes face's button that reads the library again.
     NotesRefresh,
     OutlineRow(usize),
@@ -154,6 +157,7 @@ impl Hit {
             | Hit::FilesOpenFolder
             | Hit::PaneFace(_)
             | Hit::NotesRow(_)
+            | Hit::NotesSort
             | Hit::NotesRefresh => Region::Files,
             Hit::Splitter(Side::Files) | Hit::ScrollBar(Scroller::Pane(Side::Files)) => {
                 Region::Files
@@ -207,6 +211,8 @@ pub enum Act {
     Recent(PathBuf),
     /// Add the file waiting to be added to the notes library group `i` of its list.
     LibraryPut(usize),
+    /// Show the notes library in the sort `s` from now on (kept in its `library.ini`).
+    NotesSort(mdshared_app::library::order::Sort),
     /// Open the Recent menu beside the item.
     RecentMenu,
     OpenLink(String),
@@ -244,11 +250,67 @@ pub enum PopupKind {
     Find,
     /// The groups of the notes library, to choose where a file is added.
     Library,
+    /// The sorts of the notes library, from its head's button.
+    NotesSort,
 }
 
-/// What a popup's overlay signature holds of one open menu: its highlighted row, its scroll in
-/// bits and how many rows it has.
-type RowState = (Option<usize>, u32, usize);
+/// Space between a button and its menu. The joined tab extends through it, so the menu keeps
+/// the same placement and the button keeps the same hit box.
+pub const MENU_GAP: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+pub struct MenuTab {
+    pub hit: Hit,
+    pub button: Rect,
+    pub glyph: &'static str,
+    pub icon_size: f32,
+    pub label: Option<&'static str>,
+}
+
+impl MenuTab {
+    fn rect(self) -> Rect {
+        Rect::new(
+            self.button.x,
+            self.button.y,
+            self.button.w,
+            self.button.h + MENU_GAP,
+        )
+    }
+
+    fn draw_face(self, p: &mut Painter, pal: &Palette) {
+        let b = self.button;
+        let gx = if self.label.is_some() {
+            b.x + 18.0
+        } else {
+            b.cx()
+        };
+        p.icon(self.glyph, self.icon_size, gx, b.cy(), pal.text);
+        if let Some(text) = self.label {
+            p.text(
+                Face::Ui,
+                13.0,
+                b.x + 34.0,
+                b.cy(),
+                text,
+                pal.text,
+                f32::INFINITY,
+            );
+        }
+    }
+}
+
+fn union_rect(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect::new(
+        x,
+        y,
+        a.right().max(b.right()) - x,
+        a.bottom().max(b.bottom()) - y,
+    )
+}
+
+/// The highlighted row and its style, scroll in bits, and row count for damage tracking.
+type RowState = (Option<usize>, bool, u32, usize);
 
 /// Everything of a popup that changes what is drawn when it is the same kind: each open menu's
 /// rows, and the path of open submenus.
@@ -266,12 +328,27 @@ pub enum MenuBody {
 pub struct Popup {
     pub kind: PopupKind,
     pub body: MenuBody,
+    /// Set by placement only when the root menu can hang flush under this button.
+    pub tab: Option<MenuTab>,
     /// The marked letters of the items are underlined: the menu was opened with Alt held, or Alt
     /// was pressed since (the Windows convention; a menu opened with the pointer shows none).
     pub access: bool,
     /// This opening of the menu: what its fade-in is known by (`crate::motion`), so a menu
     /// opened again fades in again.
     pub serial: u64,
+    /// What the submenus last saw of the menus they stand beside (`Popup::parents_seen`): the
+    /// app draws a cascade's menus one by one, so it tells a frosted submenu itself when what
+    /// is drawn under it changed (the toolkit's `Cascade` draw would watch the pixels).
+    parents_seen: Option<u64>,
+}
+
+/// The look of every menu of the window: the toolkit's rounded menu, frosted (toolkit #349):
+/// its fill shows the page under it, blurred and tinted with the palette's popup colour. Under
+/// the system's contrast theme the menu is opaque (`Popup::set_high_contrast`).
+pub fn menu_look() -> Look {
+    let mut look = Look::ROUNDED;
+    look.glass = Some(Glass::DEFAULT.with_pointer_hover_fill_only());
+    look
 }
 
 /// A number no popup had before: each opening of a menu is a new one.
@@ -291,23 +368,68 @@ fn cascade_room(area: Rect) -> Rect {
 impl Popup {
     pub fn new(kind: PopupKind, mut menu: Menu<Act>) -> Popup {
         menu.set_access_visible(false);
+        menu.set_look(menu_look());
         Popup {
             kind,
             body: MenuBody::Menu(menu),
+            tab: None,
             access: false,
             serial: next_serial(),
+            parents_seen: None,
         }
     }
 
     /// A popup whose menu is a `submenu::Cascade`: the main menu, whose Open recent opens the
     /// recent list beside it.
-    pub fn main(kind: PopupKind, mut cascade: Cascade<Act>) -> Popup {
+    pub fn main(kind: PopupKind, cascade: Cascade<Act>) -> Popup {
+        let mut cascade = cascade.with_look(menu_look());
         cascade.set_access_visible(false);
         Popup {
             kind,
             body: MenuBody::Cascade(cascade),
+            tab: None,
             access: false,
             serial: next_serial(),
+            parents_seen: None,
+        }
+    }
+
+    /// Under the system's contrast theme the menus are the toolkit's opaque ones, with the
+    /// contrast theme's highlighted row; otherwise they are frosted ([`menu_look`]).
+    pub fn set_high_contrast(&mut self, on: bool) {
+        match &mut self.body {
+            MenuBody::Menu(m) => m.set_high_contrast(on),
+            MenuBody::Cascade(c) => c.set_high_contrast(on),
+        }
+    }
+
+    /// What was drawn under the open menus changed since they were last drawn: each frosted
+    /// menu takes a new blurred copy of it at its next draw (`Menu::under_changed`).
+    pub fn under_changed(&mut self) {
+        match &mut self.body {
+            MenuBody::Menu(m) => m.under_changed(),
+            MenuBody::Cascade(c) => c.under_changed(),
+        }
+    }
+
+    /// How far round the menus a frosted menu reads the frame for its blur: the presence
+    /// bounds and three blur radii (and the copy's margin) beyond them. Content drawn anew in
+    /// there is content under the menu.
+    pub fn glass_reach(&self) -> Rect {
+        let b = self.presence_bounds();
+        let r = 3.0 * Glass::DEFAULT.radius + mdshared_ui::menu::KEPT;
+        Rect::new(b.x - r, b.y - r, b.w + 2.0 * r, b.h + 2.0 * r)
+    }
+
+    /// How many blurred copies the open menus have taken, for the tests.
+    #[cfg(test)]
+    pub fn glass_taken(&self) -> u32 {
+        match &self.body {
+            MenuBody::Menu(m) => m.glass_taken(),
+            MenuBody::Cascade(c) => (0..c.depth())
+                .filter_map(|k| c.menu(k))
+                .map(|m| m.glass_taken())
+                .sum(),
         }
     }
 
@@ -323,7 +445,6 @@ impl Popup {
 
     /// The menu the popup draws first: its items and rows (`Menu::rect`, `Menu::items`). The
     /// window reads the menus through the methods here; the tests read these.
-    #[cfg(test)]
     pub fn root(&self) -> &Menu<Act> {
         match &self.body {
             MenuBody::Menu(m) => m,
@@ -480,39 +601,73 @@ impl Popup {
     }
 
     /// Places the menu and its open submenu inside `area`.
-    pub fn place_in(&mut self, p: &mut Painter, area: Rect) {
+    pub fn place_in(&mut self, p: &mut Painter, area: Rect, tab: Option<MenuTab>) {
         match &mut self.body {
             MenuBody::Menu(m) => m.place_in(p, area),
             MenuBody::Cascade(c) => c.place_in(p, cascade_room(area)),
         }
+        self.tab = tab.filter(|t| mdshared_ui::menu::joins(t.rect(), self.root().rect()));
     }
 
     /// Draws the menu and its open submenu at their presence `t.0` and `t.1`: each fades in as
-    /// it opened, its row's hover fill fading with it (`draw_in_animated`).
+    /// it opened, its row's hover fill fading with it (`draw_in_animated`). `moving` says a
+    /// menu's hover fill is fading on this frame: what the parent draws beside its submenu
+    /// changes on each frame of it.
     pub fn draw(
         &mut self,
         p: &mut Painter,
         pal: &Palette,
         area: Rect,
         t: (f32, f32),
+        moving: bool,
         anim: &mut Animator,
     ) {
         let (tm, ts) = t;
         let serial = self.serial;
-        match &mut self.body {
-            MenuBody::Menu(m) => {
-                m.draw_entering_with(p, area, tm, Entrance::Drop, |p, m| {
-                    m.draw_in_animated(p, pal, area, anim, ("menu-hover", serial));
+        let tab = self.tab.zip(self.tab_bounds());
+        // The surface fades in place with its tab. Keep the button's face visible throughout,
+        // and paint it after the blur so it is not also visible in the glass beneath it.
+        let draw_root = |m: &mut Menu<Act>, p: &mut Painter, room, anim: &mut Animator| {
+            let id = ("menu-hover", serial);
+            if let Some((tab, touched)) = tab {
+                let bounds = union_rect(m.drawn_bounds(), touched);
+                mdshared_ui::anim::pop(p, bounds, tm, (0.0, 0.0), |p| {
+                    m.draw_join_under(p, pal, tab.rect());
+                    m.draw_in_animated(p, pal, room, anim, id);
+                    m.draw_join_over(p, pal, tab.rect());
+                });
+                tab.draw_face(p, pal);
+            } else {
+                m.draw_entering_with(p, room, tm, Entrance::Drop, |p, m| {
+                    m.draw_in_animated(p, pal, room, anim, id);
                 });
             }
+        };
+        match &mut self.body {
+            MenuBody::Menu(m) => draw_root(m, p, area, anim),
             MenuBody::Cascade(c) => {
                 let room = cascade_room(area);
                 c.place_in(p, room);
                 let depth = c.depth();
                 if let Some(root) = c.menu_mut(0) {
-                    root.draw_entering_with(p, room, tm, Entrance::Drop, |p, m| {
-                        m.draw_in_animated(p, pal, room, anim, ("menu-hover", serial));
-                    });
+                    draw_root(root, p, room, anim);
+                }
+                // The menus are drawn one by one here, not by the cascade's own draw, which
+                // would compare what a parent drew under its frosted submenu: a submenu takes a
+                // new copy when what the menus under it draw changed (their place, lit row,
+                // scroll, access keys, presence, a fade) since its last draw.
+                if depth > 1 {
+                    let seen = parents_sig(c, self.access, tm);
+                    if moving || self.parents_seen != Some(seen) {
+                        for k in 1..depth {
+                            if let Some(sub) = c.menu_mut(k) {
+                                sub.under_changed();
+                            }
+                        }
+                    }
+                    self.parents_seen = Some(seen);
+                } else {
+                    self.parents_seen = None;
                 }
                 for k in 1..depth {
                     let leftward = c.menu(k).is_some_and(|m| m.opened_left());
@@ -542,10 +697,26 @@ impl Popup {
 
     /// Everything the popup draws at any presence, its shadow and its drop included.
     pub fn presence_bounds(&self) -> Rect {
-        match &self.body {
+        let menu = match &self.body {
             MenuBody::Menu(m) => m.presence_bounds(),
             MenuBody::Cascade(c) => c.presence_bounds(),
-        }
+        };
+        self.tab_bounds().map_or(menu, |tab| union_rect(menu, tab))
+    }
+
+    /// Include the shadow around the tab in the fade, blur invalidation and repaint on close.
+    fn tab_bounds(&self) -> Option<Rect> {
+        let tab = self.tab?.rect();
+        let (menu, shadow) = (self.root().rect(), self.root().drawn_bounds());
+        Some(
+            Rect::new(
+                tab.x + shadow.x - menu.x,
+                tab.y + shadow.y - menu.y,
+                tab.w + shadow.w - menu.w,
+                tab.h + shadow.h - menu.h,
+            )
+            .inset(-1.0),
+        )
     }
 
     pub fn submenu_path(&self) -> &[usize] {
@@ -558,20 +729,44 @@ impl Popup {
     /// The rows, scrolls and item counts of the menus, and the path of open submenus: what
     /// changes what is drawn for the overlay signature.
     pub fn state(&self) -> PopupState {
+        let rows = |m: &Menu<Act>| {
+            (
+                m.hover,
+                m.pointer_hover_fill_only(),
+                m.scroll().to_bits(),
+                m.items.len(),
+            )
+        };
         match &self.body {
-            MenuBody::Menu(m) => (
-                vec![(m.hover, m.scroll().to_bits(), m.items.len())],
-                Vec::new(),
-            ),
+            MenuBody::Menu(m) => (vec![rows(m)], Vec::new()),
             MenuBody::Cascade(c) => (
-                (0..c.depth())
-                    .filter_map(|k| c.menu(k))
-                    .map(|m| (m.hover, m.scroll().to_bits(), m.items.len()))
-                    .collect(),
+                (0..c.depth()).filter_map(|k| c.menu(k)).map(rows).collect(),
                 c.path().to_vec(),
             ),
         }
     }
+}
+
+/// What the menus under a cascade's deepest one draw, as a number: each one's place, lit row,
+/// highlight style, scroll and blurred copies taken, the access keys shown and root presence.
+fn parents_sig(c: &Cascade<Act>, access: bool, t: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (access, t.to_bits()).hash(&mut h);
+    for k in 0..c.depth().saturating_sub(1) {
+        if let Some(m) = c.menu(k) {
+            let r = m.rect();
+            (r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()).hash(&mut h);
+            (
+                m.hover,
+                m.pointer_hover_fill_only(),
+                m.scroll().to_bits(),
+                m.glass_taken(),
+            )
+                .hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// A key for the cascade's menus. Home and End, and a letter with a modifier, were no menu key
@@ -674,11 +869,9 @@ pub enum Drag {
         x: f32,
         width: f32,
     },
-    /// A scrollbar thumb, grabbed `grab` logical px below its top.
-    Thumb {
-        target: Scroller,
-        grab: f32,
-    },
+    /// A scroller's bar holds the press: its thumb dragged, or its track held, paging on
+    /// (`ui::BarPointers`).
+    Bar(Scroller),
     /// Selecting text on the page.
     Select,
     /// Selecting in the find box.
@@ -687,6 +880,49 @@ pub enum Drag {
     Zoom {
         last: (f32, f32),
     },
+}
+
+/// The pointer on each scroller's bar, the toolkit's `scroll::BarPointer`: a thumb dragged from
+/// where it was taken (in `f64`), and a track held that pages once, again after 200 ms and then
+/// every 50 ms, until the thumb reaches the pointer. One per scroller: the page, the Files and
+/// Outline panes and a dialog's list.
+pub struct BarPointers([BarPointer; 4]);
+
+impl BarPointers {
+    pub const ALL: [Scroller; 4] = [
+        Scroller::Page,
+        Scroller::Pane(Side::Files),
+        Scroller::Pane(Side::Outline),
+        Scroller::Dialog,
+    ];
+
+    pub const fn new() -> BarPointers {
+        BarPointers([BarPointer::new(); 4])
+    }
+
+    fn index(target: Scroller) -> usize {
+        match target {
+            Scroller::Page => 0,
+            Scroller::Pane(Side::Files) => 1,
+            Scroller::Pane(Side::Outline) => 2,
+            Scroller::Dialog => 3,
+        }
+    }
+
+    pub fn get(&self, target: Scroller) -> &BarPointer {
+        &self.0[Self::index(target)]
+    }
+
+    pub fn get_mut(&mut self, target: Scroller) -> &mut BarPointer {
+        &mut self.0[Self::index(target)]
+    }
+}
+
+impl mdshared_ui::press::LetGo for BarPointers {
+    /// Drops every bar's hold and repeat, keeping where each one scrolled to.
+    fn let_go(&mut self) -> bool {
+        self.0[..].let_go()
+    }
 }
 
 pub struct Panes {
@@ -758,6 +994,10 @@ pub struct Ui {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub drag: Option<Drag>,
+    /// The Notes face's manual drag: a note or a group held between the pane's rows (the
+    /// toolkit's model — armed by a press, started past its threshold, ended by a release,
+    /// Escape or a lost press). In every other sort nothing is armed.
+    pub notes_drag: mdshared_ui::dnd::Drag<crate::notes::Held, mdshared_ui::dnd::Place>,
     pub popup: Option<Popup>,
     pub dialog: Option<Dialog>,
     /// The tooltip waiting to show or showing, by the shared rules: the delay counted from the
@@ -812,6 +1052,7 @@ impl Ui {
             hover: None,
             pressed: None,
             drag: None,
+            notes_drag: mdshared_ui::dnd::Drag::new(),
             popup: None,
             dialog: None,
             tips: mdshared_ui::tooltip::Tooltip::new().with_delay(crate::motion::TIP_DELAY),

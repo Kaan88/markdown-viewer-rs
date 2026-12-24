@@ -21,6 +21,8 @@ pub enum ShotMenu {
     Find,
     /// The groups of the notes library, to choose where the open file is added.
     Library,
+    /// The sorts of the notes library, from its head's button.
+    NotesSort,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +84,11 @@ pub struct Args {
     pub focus_mode: bool,
     /// `--notes`: the Files pane shows the notes library (when there is one), for a shot.
     pub notes_face: bool,
+    /// `--notes-drag <title>`: with `--notes`, a note of the library held between the pane's
+    /// rows, the drop line where it would land, for a shot. The drag is left on.
+    pub notes_drag: Option<String>,
+    /// `--notes-closing`: the read-only Notes pane while the window waits to close, for a shot.
+    pub notes_closing: bool,
     /// `--present N`: start presenting at slide N (1 is the first), for shots and checks.
     pub present: Option<usize>,
     /// `--present-overview`: with `--present`, the list of slides open (for shots).
@@ -93,26 +100,42 @@ pub struct Args {
     pub field_menu: bool,
     /// Load the first document's remote images without showing the bar (for checks).
     pub load_remote: bool,
+    /// `--loading`: the active tab as it is while its file is read on the worker, for a shot.
+    pub loading: bool,
     /// Show the update bar at this stage (`available`, `installing` or `installed`) with a
     /// made-up version, for a shot. Nothing is looked up or downloaded.
     pub update_bar: Option<String>,
     /// `--zoom-diagram N`: open the N-th (from 1) Mermaid diagram of the first document at a
     /// reading size, for a shot.
     pub zoom_diagram: Option<usize>,
+    /// `--zoom-picture N`: open the N-th (from 1) picture drawn on the first document's page
+    /// at a reading size, for a shot (the zoom a click on a picture opens).
+    pub zoom_picture: Option<usize>,
     /// `--menu-at <ms>`: with `--menu`, the menu as it is this long into its fade-in, for a shot.
     pub menu_at: Option<u64>,
+    /// `--menu-hover-at <ms>`: give the open menu a pointer hover and capture its fading fill.
+    pub menu_hover_at: Option<u64>,
+    /// `--menu-contrast`: draw the shot's menu as under the system's contrast theme.
+    pub menu_contrast: bool,
     /// `--turn <name>`: with `--files`, opens (or closes) the folder of that name at the top of
     /// the Files tree, for a shot; with `--motion-at`, as its chevron turns.
     pub turn: Option<String>,
     /// `--toast <text>`, said once or more: the status messages a shot shows as toasts, the
     /// last one coming in with `--motion-at`, the others already at rest above it.
     pub toasts: Vec<String>,
+    /// `--toast-kind done|warn|export|library`: the shot's last `--toast` as a copy's tick, a
+    /// refusal's warning, an export's "Show in folder" link or a library note's "Open" link.
+    pub toast_kind: Option<String>,
     /// `--motion-at <ms>`: what a shot's `--turn`, last `--toast` or `--flip-setting` sets
     /// moving, that long into its motion.
     pub motion_at: Option<u64>,
     /// `--flip-setting <id>`: with `--dialog settings`, the row of that id (`settings.rs`)
     /// focused and turned with Space, for a shot; with `--motion-at`, as its switch slides.
     pub flip_setting: Option<u32>,
+    /// `--focus-setting <id>`: with `--dialog settings`, the row of that id focused and left
+    /// as it is (a text row takes the keyboard and shows its focus look), for a shot. Not with
+    /// `--flip-setting`: the shot refuses the two together.
+    pub focus_setting: Option<u32>,
     /// `--theme-flip <light|dark>`: a shot changes to this theme. Without `--light` or `--dark`,
     /// it uses the System choice and simulates a desktop flip from the opposite theme.
     /// With `--motion-at`, the shot shows the window crossfading.
@@ -268,6 +291,8 @@ impl Args {
                 "--no-outline" => out.outline_pane = Some(false),
                 "--focus-mode" => out.focus_mode = true,
                 "--notes" => out.notes_face = true,
+                "--notes-drag" => out.notes_drag = value(&a),
+                "--notes-closing" => out.notes_closing = true,
                 "--present" => {
                     out.present = value(&a).and_then(|v| v.parse().ok()).filter(|&n| n >= 1);
                 }
@@ -275,9 +300,13 @@ impl Args {
                 "--present-select" => out.present_select = true,
                 "--field-menu" => out.field_menu = true,
                 "--load-remote" => out.load_remote = true,
+                "--loading" => out.loading = true,
                 "--update-bar" => out.update_bar = value(&a),
                 "--zoom-diagram" => {
                     out.zoom_diagram = value(&a).and_then(|v| v.parse().ok()).filter(|&n| n >= 1);
+                }
+                "--zoom-picture" => {
+                    out.zoom_picture = value(&a).and_then(|v| v.parse().ok()).filter(|&n| n >= 1);
                 }
                 "--zoom-level" => {
                     out.zoom_level = value(&a)
@@ -320,14 +349,18 @@ impl Args {
                 "--copied" => out.copied = true,
                 "--hover-close" => out.hover_close = true,
                 "--menu-at" => out.menu_at = value(&a).and_then(|v| v.parse().ok()),
+                "--menu-hover-at" => out.menu_hover_at = value(&a).and_then(|v| v.parse().ok()),
+                "--menu-contrast" => out.menu_contrast = true,
                 "--turn" => out.turn = value(&a),
                 "--toast" => out.toasts.extend(value(&a)),
+                "--toast-kind" => out.toast_kind = value(&a),
                 "--motion-at" => {
                     out.motion_at = value(&a)
                         .and_then(|v| v.parse::<u64>().ok())
                         .map(|ms| ms.min(10_000));
                 }
                 "--flip-setting" => out.flip_setting = value(&a).and_then(|v| v.parse().ok()),
+                "--focus-setting" => out.focus_setting = value(&a).and_then(|v| v.parse().ok()),
                 "--theme-flip" => {
                     out.theme_flip = match value(&a).as_deref() {
                         Some("light") => Some(false),
@@ -347,6 +380,7 @@ impl Args {
                         Some("page") => Some(ShotMenu::Page),
                         Some("find") => Some(ShotMenu::Find),
                         Some("library") => Some(ShotMenu::Library),
+                        Some("notes-sort") => Some(ShotMenu::NotesSort),
                         _ => None,
                     }
                 }
@@ -478,6 +512,9 @@ mod tests {
         assert_eq!(a.motion_at, Some(67));
         assert_eq!(parse("--flip-setting 5").flip_setting, Some(5));
         assert_eq!(parse("--flip-setting on").flip_setting, None);
+        assert_eq!(parse("--focus-setting 10").focus_setting, Some(10));
+        assert_eq!(parse("--focus-setting 10").flip_setting, None);
+        assert_eq!(parse("--focus-setting font").focus_setting, None);
         assert_eq!(parse("--theme-flip dark").theme_flip, Some(true));
         assert_eq!(parse("--theme-flip light").theme_flip, Some(false));
         assert_eq!(parse("--theme-flip sepia").theme_flip, None);
@@ -508,6 +545,7 @@ mod tests {
         let p = parse("--present 2 --present-overview --present-select");
         assert!(!p.field_menu);
         assert!(parse("--palette x --field-menu").field_menu);
+        assert!(parse("--loading").loading && !parse("").loading);
         assert!(p.present_overview && p.present_select && p.present == Some(2));
         assert_eq!(a.dialog, Some(ShotDialog::Settings));
         let a = parse("--dialog settings --settings-section reading");
@@ -522,6 +560,13 @@ mod tests {
         assert_eq!(a.zoom_pan, Some((-120.0, 40.0)));
         assert_eq!(parse("--zoom-diagram 0 --zoom-level 0").zoom_diagram, None);
         assert_eq!(parse("--zoom-level 0").zoom_level, None);
+    }
+
+    #[test]
+    fn the_picture_zoom_shot_flag() {
+        assert_eq!(parse("--zoom-picture 2").zoom_picture, Some(2));
+        assert_eq!(parse("--zoom-picture 0").zoom_picture, None);
+        assert_eq!(parse("--zoom-picture no").zoom_picture, None);
     }
 
     #[test]

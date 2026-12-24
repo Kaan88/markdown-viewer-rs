@@ -3,10 +3,10 @@
 ; build-installer.ps1 builds the release exes first; this script reads them from target\release.
 ; Written for Inno Setup 6.3+/7. Compiled with Inno Setup 7.1.1 (2026-11-10 in the VM, 2026-11-11 on
 ; the Windows PC).
-; Build:  ISCC.exe /DAppVersion=1.3.0 mdview.iss   (see build-installer.ps1)
+; Build:  ISCC.exe /DAppVersion=1.4.1 mdview.iss   (see build-installer.ps1)
 
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "1.4.1"
 #endif
 ; Numeric a.b.c.0 for the exe version resource (strips any -prerelease suffix).
 #define Dash Pos("-", AppVersion)
@@ -103,3 +103,8 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch mdview"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; The guarded updater's lock file beside the executable (from 1.4.0, toolkit CS19): made by the
+; app, not by this installer, so it is named here or the folder would stay behind.
+Type: files; Name: "{app}\{#AppExe}.lck"

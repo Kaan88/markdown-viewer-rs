@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::textfield::FieldHit;
+use mdshared_ui::scroll::Bars;
+use mdshared_ui::viewport::Viewport;
 
 impl App {
     // ---- pointer -------------------------------------------------------------------------------
@@ -88,6 +90,19 @@ impl App {
             self.modal_pointer(x, y);
             return;
         }
+        // A held row of the Notes face (the Manual sort): the drag follows the pointer.
+        if self.ui.notes_drag.is_pressed() {
+            let step = self.ui.notes_drag.move_to(x, y);
+            if step != mdshared_ui::dnd::Step::Nothing {
+                self.notes_drag_to(x, y);
+                if step == mdshared_ui::dnd::Step::Started {
+                    // The row is held, not pressed: the ghost takes the fill's place.
+                    self.ui.pressed = None;
+                }
+            }
+            self.redraw();
+            return;
+        }
         if let Some(drag) = self.ui.drag {
             self.drag_to(drag, x, y);
             self.redraw();
@@ -100,7 +115,17 @@ impl App {
         {
             self.wants_frame = true;
         }
-        let hit = if edge.is_some() || in_menu {
+        // A toast with a link takes the pointer over it; one of text alone lets it through.
+        let toast = if edge.is_some() || in_menu {
+            None
+        } else {
+            self.toast_at(x, y)
+        };
+        if toast != self.toast_hover {
+            self.toast_hover = toast;
+            self.wants_frame = true;
+        }
+        let hit = if edge.is_some() || in_menu || toast.is_some() {
             None
         } else {
             self.hit_at(x, y)
@@ -142,12 +167,89 @@ impl App {
                 _ => {}
             }
         }
+        if matches!(toast, Some((_, ToastHit::Action))) {
+            cursor = CursorIcon::Pointer;
+        }
         if link != self.ui.link_hint {
             self.ui.link_hint = link;
         }
         self.update_card(card);
         self.set_cursor(cursor);
         self.redraw();
+    }
+
+    /// Where the held row of the Notes face would land: a place between the pane's rows,
+    /// while the pointer is over them, by the toolkit's arithmetic on a list of rows of one
+    /// height (top half of a row before it, bottom half before the next).
+    fn notes_drag_to(&mut self, x: f32, y: f32) {
+        let Some(r) = self.areas.files else {
+            return;
+        };
+        let area = Rect::new(
+            r.x,
+            r.y + mdshared_ui::pane::HEAD,
+            r.w,
+            (r.h - mdshared_ui::pane::HEAD).max(0.0),
+        );
+        let rows = mdshared_ui::rows::Rows {
+            row_h: panes::ROW,
+            view: area.h,
+            count: self.ui.notes.rows.len(),
+            scroll: self.ui.panes.files_scroll,
+        };
+        let place = mdshared_ui::dnd::place::in_rows(&rows, area, x, y, false).map(|s| s.place);
+        let _ = self.ui.notes_drag.set_target(place);
+    }
+
+    /// The toast with a link under the point, and the part of it the point is on. Only a toast
+    /// that is there (not leaving) and has a link takes the pointer: one of text alone lets
+    /// presses and hover through to the page, as toasts always did.
+    pub(super) fn toast_at(&self, x: f32, y: f32) -> Option<(u64, ToastHit)> {
+        self.toast_placed.iter().find_map(|(key, placed, _)| {
+            let acts = (self.toasts.current()).any(|(k, n)| k == *key && n.action.is_some());
+            if !acts {
+                return None;
+            }
+            placed.hit(x, y).map(|part| (*key, part))
+        })
+    }
+
+    /// The link of toast `key` was clicked: the toast goes, and its action is done.
+    pub(super) fn toast_act(&mut self, key: u64) {
+        let Some(action) = (self.toasts.current())
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, n)| n.action.clone())
+        else {
+            return;
+        };
+        self.toasts.hide(key);
+        self.toast_hover = None;
+        match action {
+            NoteAction::ShowInFolder(path) => self.reveal(&path),
+            NoteAction::Open(path) => {
+                let _ = self.ws.open(&path);
+            }
+        }
+    }
+
+    /// Shows `path` in the system's file manager (a test records it instead). When it cannot be
+    /// shown (the file was deleted or moved since), a warning says so.
+    pub(super) fn reveal(&mut self, path: &Path) {
+        #[cfg(test)]
+        let shown = {
+            self.revealed.push(path.to_path_buf());
+            !self.reveal_fails
+        };
+        #[cfg(not(test))]
+        let shown = platform::reveal_in_file_manager(path);
+        if !shown {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            self.ws
+                .warn(&format!("Could not show {name} in its folder"));
+        }
     }
 
     /// The pointer is at `at` over `hit`: the tooltip waits for it to rest there (the owner's
@@ -230,14 +332,25 @@ impl App {
                     Side::Outline => self.ui.panes.outline_w = next,
                 }
             }
-            Drag::Thumb { target, grab } => self.thumb_to(target, y - grab),
+            Drag::Bar(target) => {
+                if let Some((mut vp, bars)) = self.bar_view(target) {
+                    let out = self
+                        .bar_ptrs
+                        .get_mut(target)
+                        .pointer_move(&mut vp, bars, x, y);
+                    if out.scrolled {
+                        self.set_scroll(target, vp.offset.1 as f32);
+                    }
+                }
+            }
             Drag::Select => {
+                if !self.ws.is_pressing() {
+                    self.ui.drag = None;
+                    self.ui.autoscroll_due = None;
+                    return;
+                }
                 let (vr, px, py) = self.page_point(x, y);
-                let h = vr.h * self.scale;
-                self.ws.pointer_drag(
-                    px.clamp(0.0, vr.w * self.scale - 1.0),
-                    py.clamp(0.0, (h - 1.0).max(0.0)),
-                );
+                self.ws.pointer_drag(px, py);
                 let outside = y < vr.y || y >= vr.bottom();
                 if outside && self.ui.autoscroll_due.is_none() {
                     self.ui.autoscroll_due = Some(Instant::now() + AUTOSCROLL_TICK);
@@ -333,15 +446,28 @@ impl App {
         }
     }
 
-    pub(super) fn thumb_to(&mut self, target: Scroller, thumb_y: f32) {
-        let Some((area, content, view, offset)) = self.scroll_geom(target) else {
+    /// `target`'s scroll as the toolkit's bar pointer takes it: the view (`f64`, down only) and
+    /// the bar, as `scroll_geom` and the drawing make it.
+    pub(super) fn bar_view(&self, target: Scroller) -> Option<(Viewport, Bars)> {
+        let (area, content, view, offset) = self.scroll_geom(target)?;
+        let bars = (panes::scrollbar(area, content, view, offset), None);
+        let mut vp = Viewport::new((0.0, f64::from(content)), (0.0, f64::from(view)));
+        vp.offset.1 = f64::from(offset);
+        Some((vp, bars))
+    }
+
+    /// A held track's repeat is due at `now`: one more page, unless the thumb has reached the
+    /// pointer or the end. A scroller that is gone lets go.
+    pub(super) fn bar_tick(&mut self, target: Scroller, now: Instant) {
+        let Some((mut vp, bars)) = self.bar_view(target) else {
+            self.bar_ptrs.get_mut(target).cancel();
             return;
         };
-        let Some((track, thumb)) = panes::scrollbar(area, content, view, offset) else {
-            return;
-        };
-        let next = panes::offset_for_thumb(track, thumb.h, thumb_y, content, view);
-        self.set_scroll(target, next);
+        let out = self.bar_ptrs.get_mut(target).tick(&mut vp, bars, now);
+        if out.scrolled {
+            self.set_scroll(target, vp.offset.1 as f32);
+            self.wants_frame = true;
+        }
     }
 
     /// Counts this press with the last ones: 1, 2 or 3 for a single, double or triple click.
@@ -362,6 +488,9 @@ impl App {
     }
 
     pub(super) fn left_press(&mut self) {
+        self.notes_press_stamp = None;
+        // Another press can be the second half of a double click or the start of a new action.
+        self.picture_click = None;
         if self.presenting() {
             self.present_press();
             return;
@@ -399,6 +528,14 @@ impl App {
                 return;
             }
             self.ui.popup = None;
+            self.redraw();
+            return;
+        }
+        // A toast's link: the press is the toast's, and its link acts.
+        if let Some((key, part)) = self.toast_at(x, y) {
+            if part == ToastHit::Action {
+                self.toast_act(key);
+            }
             self.redraw();
             return;
         }
@@ -456,20 +593,20 @@ impl App {
                 self.ui.drag = Some(Drag::Splitter { side, x, width });
             }
             Hit::ScrollBar(target) => {
-                let Some((area, content, view, offset)) = self.scroll_geom(target) else {
+                // The thumb is held where it was taken; a press on the track pages towards the
+                // press by 90 % of the view, as it always did, and again while it is held.
+                let Some((mut vp, bars)) = self.bar_view(target) else {
                     return;
                 };
-                let Some((_, thumb)) = panes::scrollbar(area, content, view, offset) else {
-                    return;
-                };
-                if y >= thumb.y && y < thumb.bottom() {
-                    self.ui.drag = Some(Drag::Thumb {
-                        target,
-                        grab: y - thumb.y,
-                    });
-                } else {
-                    let step = view * 0.9 * if y < thumb.y { -1.0 } else { 1.0 };
-                    self.set_scroll(target, offset + step);
+                let overlap = 0.1 * vp.view.1;
+                let bar = self.bar_ptrs.get_mut(target);
+                *bar = bar.overlap(overlap);
+                let out = bar.press(&mut vp, bars, x, y, Instant::now());
+                if out.over {
+                    self.ui.drag = Some(Drag::Bar(target));
+                }
+                if out.scrolled {
+                    self.set_scroll(target, vp.offset.1 as f32);
                 }
             }
             Hit::Page => {
@@ -500,12 +637,43 @@ impl App {
                 self.caret_reset();
             }
             Hit::DlgCard => {}
+            Hit::NotesRow(i) => {
+                if self.notes_drawn_stamp != self.ui.notes.row_stamp {
+                    return;
+                }
+                self.notes_press_stamp = Some(self.ui.notes.row_stamp);
+                // The Manual sort allows a held row to become a drag.
+                if self.ui.notes.can_drag(i)
+                    && let Some(held) = self.ui.notes.held(i)
+                    && let Some(r) = self.hit_rect(hit)
+                {
+                    self.ui.notes_drag.press(x, y, held, r);
+                }
+                self.ui.pressed = Some(hit);
+            }
             h if h.is_button() => self.ui.pressed = Some(h),
             _ => {}
         }
     }
 
     pub(super) fn left_release(&mut self) {
+        // An input event can arrive before the frame that applies the new palette.
+        if self.pal.dark != (self.ws.theme().name == mdview_render::DARK.name) {
+            self.end_held();
+            self.ui.last_press = None;
+            self.redraw();
+            return;
+        }
+        if self
+            .notes_press_stamp
+            .take()
+            .is_some_and(|stamp| stamp != self.ui.notes.row_stamp)
+        {
+            self.ui.pressed = None;
+            self.ui.notes_drag.cancel();
+            self.redraw();
+            return;
+        }
         let (x, y) = self.ui.mouse;
         self.ui.autoscroll_due = None;
         if self.presenting() {
@@ -527,6 +695,19 @@ impl App {
             self.modal_release();
             return;
         }
+        // A held row of the Notes face: a click folds or opens it, a drop moves it.
+        if self.ui.notes_drag.is_pressed() {
+            self.ui.pressed = None;
+            match self.ui.notes_drag.release() {
+                mdshared_ui::dnd::Release::Click(held) => self.notes_row(held.row()),
+                mdshared_ui::dnd::Release::Drop { source, target } => {
+                    self.notes_apply_drop(source, target);
+                }
+                _ => {}
+            }
+            self.redraw();
+            return;
+        }
         if let Some(drag) = self.ui.drag.take() {
             if matches!(drag, Drag::Splitter { .. }) {
                 let panes = &self.ui.panes;
@@ -534,11 +715,22 @@ impl App {
                     .set_pane_widths(panes.files_w as u32, panes.outline_w as u32);
             }
             if drag == Drag::Select {
-                let click = self.ws.pointer_release();
+                let (_, px, py) = self.page_point(x, y);
+                let click = self.ws.pointer_release(px, py);
                 self.handle_click(click);
             }
             if drag == Drag::FindSelect {
                 self.find_pointer.release();
+            }
+            if let Drag::Bar(target) = drag {
+                match self.bar_view(target) {
+                    Some((_, bars)) => {
+                        let _ = self.bar_ptrs.get_mut(target).release(bars, x, y);
+                    }
+                    None => {
+                        self.bar_ptrs.get_mut(target).cancel();
+                    }
+                }
             }
             self.redraw();
             return;
@@ -566,21 +758,33 @@ impl App {
     /// dragged. A pane keeps the width it was dragged to, as a release keeps it; a press on the
     /// page or a slide follows no link; a pressed button is not clicked.
     pub(super) fn end_held(&mut self) {
+        self.picture_click = None;
+        self.notes_press_stamp = None;
         self.ui.autoscroll_due = None;
         self.ui.pressed = None;
         self.ws.pointer_cancel();
-        self.find_pointer.cancel();
         if let Some(show) = self.ui.present.as_mut() {
             show.cancel_press();
             show.overview_cancel();
         }
-        // The toolkit's own screens: a press on them chooses nothing, and a drag in their text
-        // fields ends with the selection kept.
-        if let Some(p) = self.ui.palette.as_mut()
-            && p.palette.cancel()
+        // Every toolkit model that can hold a press, in one list (`press::let_go_all`), so one
+        // added later is not left out: the find box's pointer, the scrollbars (a held track
+        // stops paging, a dragged thumb stays where it was dragged to), the palette (a press
+        // on it chooses nothing; a drag in its box ends with the selection kept) and the Notes
+        // face's held row (it is put back where it was taken, and nothing moves).
+        let mut palette = self.ui.palette.as_mut().map(|p| &mut p.palette);
+        let palette_open = palette.is_some();
+        let notes_drag = &mut self.ui.notes_drag;
+        if mdshared_ui::press::let_go_all(&mut [
+            &mut self.find_pointer,
+            &mut self.bar_ptrs,
+            &mut palette,
+            notes_drag,
+        ]) && palette_open
         {
             self.modal_changed();
         }
+        // Settings' cancel stays beside the list: its answer must be acted on.
         if let Some(f) = self.ui.settings.as_mut() {
             let out = f.cancel();
             self.settings_outcome(out);
@@ -590,6 +794,15 @@ impl App {
             self.ws
                 .set_pane_widths(panes.files_w as u32, panes.outline_w as u32);
         }
+    }
+
+    /// Opens `popup` as the window's menu. Its menus are frosted unless the system's contrast
+    /// theme is on, when they are the toolkit's opaque ones (asked once per opening; on Linux
+    /// the answer is false without asking, `platform::system_high_contrast`).
+    pub(super) fn show_popup(&mut self, mut popup: Popup) {
+        self.picture_click = None;
+        popup.set_high_contrast(self.high_contrast());
+        self.ui.popup = Some(popup);
     }
 
     pub(super) fn right_press(&mut self) {
@@ -618,7 +831,7 @@ impl App {
         self.ui.popup = None;
         match self.hit_at(x, y) {
             Some(Hit::Tab(i) | Hit::TabClose(i)) => {
-                self.ui.popup = Some(Popup::new(
+                self.show_popup(Popup::new(
                     PopupKind::Tab(i),
                     overlays::tab_menu(&self.ws, i, self.ui.notes.available, x, y + 2.0),
                 ));
@@ -632,7 +845,7 @@ impl App {
                         .ws
                         .active_tab()
                         .is_some_and(|t| !t.is_untitled() && !t.is_missing());
-                self.ui.popup = Some(Popup::new(
+                self.show_popup(Popup::new(
                     PopupKind::Page,
                     overlays::page_menu(&ctx, library, x + 2.0, y + 2.0),
                 ));
@@ -643,7 +856,7 @@ impl App {
                 self.ui.find_focused = true;
                 self.caret_reset();
                 let find = &self.ui.find;
-                self.ui.popup = Some(Popup::new(
+                self.show_popup(Popup::new(
                     PopupKind::Find,
                     overlays::find_menu(!find.is_empty(), find.has_selection(), x + 2.0, y + 2.0),
                 ));
@@ -655,6 +868,7 @@ impl App {
 
     /// The mouse's Back and Forward buttons, and Alt+Left and Alt+Right.
     pub(super) fn travel(&mut self, back: bool) {
+        self.picture_click = None;
         if self.presenting()
             || self.ui.zoom.is_some()
             || self.ui.dialog.is_some()
@@ -682,12 +896,14 @@ impl App {
             return;
         }
         if let Some(Hit::Tab(i) | Hit::TabClose(i)) = self.hit_at(x, y) {
+            self.picture_click = None;
             self.ws.close(i);
             self.redraw();
         }
     }
 
     pub(super) fn wheel(&mut self, delta: MouseScrollDelta) {
+        self.picture_click = None;
         let (x, y) = self.ui.mouse;
         self.ui.card = None;
         // Notches (positive = towards the user = scroll up) and device px.
@@ -778,6 +994,13 @@ impl App {
                 self.open_dialog(DialogKind::AllowEdit);
             }
             Click::Diagram(source) => self.open_zoom(source),
+            Click::Picture(image) => {
+                if let Some(origin) = self.zoom_origin() {
+                    let pressed = self.ui.last_press.map_or_else(Instant::now, |(t, ..)| t);
+                    self.picture_click =
+                        Some((image, pressed + platform::double_click_time(), origin));
+                }
+            }
             _ => {}
         }
     }
@@ -786,7 +1009,7 @@ impl App {
         if let LinkOutcome::OpenUrl(url) = outcome
             && !platform::open_url(&url)
         {
-            self.ws.set_status(&format!("Could not open {url}"));
+            self.ws.warn(&format!("Could not open {url}"));
         }
     }
 
@@ -900,6 +1123,7 @@ impl App {
     /// A pressed key by name, with the text it typed; split from [`key`](Self::key) so tests can
     /// drive it without a winit event.
     pub(super) fn key_named(&mut self, name: KeyName, typed: Option<&str>) {
+        self.picture_click = None;
         let mods = self.mods;
         self.ui.tips.hide();
         self.ui.card = None;

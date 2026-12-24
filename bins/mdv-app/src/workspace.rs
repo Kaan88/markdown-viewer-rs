@@ -42,14 +42,15 @@ use mdview_core::links::{LinkAction, classify_link};
 use mdview_core::model::{BlockKind, NONE, ScrollPos};
 use mdview_core::{Document, parse_bytes, tasks};
 use mdview_render::{
-    DARK, DocumentRenderer, Frame, Hit, Jump, LIGHT, Options, PageLayout, Rect, RemoteState,
-    Source, SourceKind, Theme,
+    DARK, DecodedImage, DocumentRenderer, Frame, Hit, ImageHit, Jump, LIGHT, Options, PageLayout,
+    Rect, RemoteState, Source, SourceKind, Theme,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod load;
 mod notes;
 pub use notes::WIKI_SCHEME;
 
@@ -139,6 +140,9 @@ pub enum Click {
     Task(TaskClick),
     /// A click on a rendered Mermaid diagram: its source, for the zoom view.
     Diagram(String),
+    /// A click on a picture the page drew: the picture, for the zoom view (the list-picture
+    /// cap draws a wide one smaller than its file, so the zoom is the way to see it whole).
+    Picture(ImageHit),
 }
 
 /// What a click on a task-list box came to.
@@ -158,7 +162,7 @@ pub enum TaskClick {
 pub struct Hover {
     /// The link's destination as written.
     pub link: Option<String>,
-    /// A link, footnote mark or `<details>` summary: show the pointing hand.
+    /// A link, footnote mark, `<details>` summary or picture: show the pointing hand.
     pub pointing: bool,
     /// The pointer is on a line of text: show the text cursor. Off it (a margin, the gap
     /// between blocks, a picture) the arrow stays.
@@ -236,7 +240,48 @@ pub struct StatusLine {
     /// Shown under the toasts still showing ([`Workspace::confirm`]) instead of in their place
     /// ([`Workspace::set_status`]).
     pub stack: bool,
+    /// A glyph of the toolkit's set before the text: a tick on a copy
+    /// ([`Workspace::confirm_done`]), a warning on a refusal ([`Workspace::warn`]).
+    pub glyph: Option<&'static str>,
+    /// A link after the text that acts on what the message is about
+    /// ([`Workspace::set_status_action`]).
+    pub action: Option<NoteAction>,
 }
+
+/// What the link of a toast does ([`StatusLine::action`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteAction {
+    /// Shows the file in the system's file manager: a file just exported.
+    ShowInFolder(PathBuf),
+    /// Opens the file in a tab: the library file a note was just added to.
+    Open(PathBuf),
+}
+
+impl NoteAction {
+    /// The link's words.
+    pub fn label(&self) -> &'static str {
+        match self {
+            NoteAction::ShowInFolder(_) => "Show in folder",
+            NoteAction::Open(_) => "Open",
+        }
+    }
+}
+
+/// What the workspace did to a file that the notes library keeps up with. Told to the sink
+/// [`Workspace::set_note_events`] names, on the thread that did it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteEvent {
+    /// A tab opened the file, or `open` showed the tab that already had it: the library's
+    /// log of opens writes it down, so the "Last opened" sort shows it at once. A file read
+    /// on a worker is told when its text arrives; one whose read fails is never told.
+    Opened(PathBuf),
+    /// The workspace wrote the file (a task box ticked): the library's times look at it
+    /// again, so its age is what the file is now.
+    Saved(PathBuf),
+}
+
+/// How many [`NoteEvent`]s are kept for a sink not named yet.
+const NOTE_EVENTS_KEPT: usize = 64;
 
 /// Something to bring into view once the tab has a layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,6 +290,8 @@ enum Reveal {
     Anchor(String),
     /// A text range, such as the current find match.
     Range(u32, u32),
+    /// A line of the file, asked for while the file was being read.
+    Line(SourcePlace),
 }
 
 /// The active tab's layout: the options it was made for and what the workspace derives from it.
@@ -317,6 +364,8 @@ pub struct Tab {
     /// How long the tab has shown in a focused window, in milliseconds, added up across runs
     /// ([`mdshared_app::brief`]); `None` for a file the session has no count for.
     focus_ms: Option<u64>,
+    /// The file is being read on a worker (`workspace/load.rs`).
+    pending: Option<load::Pending>,
 }
 
 impl pins::Pinnable for Tab {
@@ -423,10 +472,14 @@ impl Tab {
             pinned: false,
             seen: 0,
             focus_ms: Some(0),
+            pending: None,
         }
     }
 
+    /// The tab's document from now on. A read of the file under way is older than this and is
+    /// dropped.
     fn set_document(&mut self, doc: Document, stamp: FileStamp) {
+        self.pending = None;
         self.revision += 1;
         self.stats = DocStats::of(&doc);
         self.remote.count = remote_images(&doc);
@@ -549,6 +602,10 @@ struct Press {
     task: Option<u32>,
     /// The rendered formula or diagram the press landed on.
     source: Option<Source>,
+    /// The picture the press landed on (a picture drawn inline in its line, or one floated
+    /// to a side of its paragraph), with whether the list-picture cap drew it smaller.
+    image: Option<ImageHit>,
+    point: (f32, f32),
     moved: bool,
 }
 
@@ -593,6 +650,11 @@ pub struct Workspace {
     /// There is a notes library to add files to: the palette lists "Add this file to the notes
     /// library…" (a build with none lists nothing new).
     library_offered: bool,
+    /// Told when the workspace opens a tab or writes a file, so the window keeps the notes
+    /// library's times right (`NoteEvent`). Called on the thread that did it.
+    note_events: Option<Arc<dyn Fn(NoteEvent) + Send + Sync>>,
+    /// What there was to tell before a sink was named ([`Workspace::set_note_events`]).
+    note_events_waiting: Vec<NoteEvent>,
     /// A newer version found, being installed, or installed, and whether its bar is closed.
     updates: Updates,
     /// Last time's crash report, offered on a bar until the reader answers it.
@@ -611,6 +673,8 @@ pub struct Workspace {
     stale: Vec<PathBuf>,
     /// The clock of focused time, run for the tab in front ([`Workspace::focus_tick`]).
     focus_clock: brief::Clock<PathBuf>,
+    /// How files are read: on a worker in a window, in-line otherwise (`workspace/load.rs`).
+    loads: load::Loads,
 }
 
 impl Workspace {
@@ -626,17 +690,29 @@ impl Workspace {
         Workspace::from_session(saved, session_path)
     }
 
-    /// [`new`](Self::new) with the session already read (`saved`, from `session_path`).
+    /// [`new`](Self::new) with the session already read (`saved`, from `session_path`). Files
+    /// are read in-line; a window uses
+    /// [`from_session_in_background`](Self::from_session_in_background).
     pub fn from_session(saved: Session, session_path: Option<PathBuf>) -> Workspace {
+        Workspace::starting(saved, session_path, false)
+    }
+
+    fn starting(saved: Session, session_path: Option<PathBuf>, background: bool) -> Workspace {
         #[cfg(test)]
         crate::test_engine::require_engine();
+        // Pictures inside list items draw no wider than the item's text, at most 400 px
+        // (the toolkit's list pictures): a screenshot pasted under a bullet no longer
+        // fills the item. A smaller picture, a top-level picture, a diagram, a formula
+        // and a floated picture draw as they did.
+        let mut renderer = DocumentRenderer::new();
+        renderer.set_list_picture_cap(true);
         let mut ws = Workspace {
             back: Vec::new(),
             forward: Vec::new(),
             tabs: Vec::new(),
             labels: Vec::new(),
             active: None,
-            renderer: DocumentRenderer::new(),
+            renderer,
             recents: saved.recent.clone(),
             choice: saved.theme,
             system_dark: false,
@@ -657,6 +733,8 @@ impl Workspace {
             held: Vec::new(),
             pending_task: None,
             library_offered: false,
+            note_events: None,
+            note_events_waiting: Vec::new(),
             updates: Updates::default(),
             crash: None,
             notes: notes::Notes::new(),
@@ -666,6 +744,7 @@ impl Workspace {
             day: 0,
             stale: Vec::new(),
             focus_clock: brief::Clock::default(),
+            loads: load::Loads::new(background),
         };
         for (i, path) in ws.session.tabs.clone().into_iter().enumerate() {
             let path = canonical_or_absolute(&path);
@@ -861,8 +940,14 @@ impl Workspace {
             };
             let Some(next) = next else { return false };
             let here = self.place();
-            // A file that has gone since is skipped, not an error to show.
-            if self.open(&next.path).is_err() {
+            // A file that has gone since is skipped, not an error to show. Going back to a
+            // file is not opening it: Recent and the library's "Last opened" stay.
+            let Ok(index) = self.open_as(&next.path, false) else {
+                continue;
+            };
+            // The place is a scroll offset, which needs the page: read the file now.
+            self.load_now(index);
+            if self.active != Some(index) {
                 continue;
             }
             if let Some(here) = here {
@@ -987,10 +1072,21 @@ impl Workspace {
     /// Recent either way. A file the reader has had open before starts where they left it. A
     /// file that cannot be read sets the status and opens nothing.
     pub fn open(&mut self, path: &Path) -> Result<usize, String> {
+        self.open_as(path, true)
+    }
+
+    /// [`open`](Self::open), `counted` or not: an open that is not counted (Back and Forward)
+    /// shows the file and is in neither Recent nor the library's log of opens.
+    fn open_as(&mut self, path: &Path, counted: bool) -> Result<usize, String> {
         let path = untitled_key(path).unwrap_or_else(|| canonical_or_absolute(path));
         if let Some(index) = self.tabs.iter().position(|t| same_file(&t.path, &path)) {
-            note_native_recent(&path);
-            self.recents.add(path);
+            // Opened again from another tab: it counts as an open (Recent, the library's
+            // "Last opened"). Not the tab already showing (the editor asking for the file it
+            // has in view), and not one whose first read is still under way, which counts
+            // it when it arrives.
+            if counted && self.active != Some(index) && !self.tabs[index].is_opening() {
+                self.count_open(&path);
+            }
             self.activate(index);
             self.persist();
             return Ok(index);
@@ -999,30 +1095,46 @@ impl Workspace {
             // The key of a tab that has no file, and the tab is gone: nothing to read.
             return Err(String::new());
         }
-        match read_stable(&path) {
-            Ok(loaded) => {
-                let mut tab = Tab::unloaded(path.clone());
+        let mut tab = Tab::unloaded(path.clone());
+        // In a window the file is read on a worker and the tab shows at once; what the read
+        // would refuse at its first step is refused here, so no tab opens for it.
+        let checked = match self.loads.in_background() {
+            true => load::check_readable(&path).map(|()| None),
+            false => read_stable(&path).map(Some),
+        };
+        match checked {
+            Ok(Some(loaded)) => {
                 let folder_open = self.session.folder.is_some();
                 let document =
                     notes::parse_document(&self.notes, folder_open, &path, &loaded.bytes);
                 tab.keep = self.remembered(&path, &document);
                 tab.set_document(document, loaded.stamp);
-                self.tabs.push(tab);
-                // macOS: the Dock icon's menu and Recent Items list it too.
-                note_native_recent(&path);
-                self.recents.add(path);
-                self.relabel();
-                let index = self.tabs.len() - 1;
-                self.activate(index);
-                self.persist();
-                Ok(index)
+            }
+            // An open that is not counted starts no read of its own: showing the tab reads
+            // the file as a first load, which counts nothing.
+            Ok(None) if !counted => {}
+            Ok(None) => {
+                let back_to = self.active_tab().map(|t| t.path.clone());
+                tab.pending = self.spawn(&path, load::Kind::Open { back_to });
             }
             Err(e) => {
                 let text = format!("{}: {e}", path.display());
                 self.message(&text);
-                Err(text)
+                return Err(text);
             }
         }
+        // A file read on a worker is counted when its text arrives (`load`'s `apply`): a
+        // read that fails there closes the tab, and the file was never opened.
+        let counted = counted && !tab.is_loading();
+        self.tabs.push(tab);
+        if counted {
+            self.count_open(&path);
+        }
+        self.relabel();
+        let index = self.tabs.len() - 1;
+        self.activate(index);
+        self.persist();
+        Ok(index)
     }
 
     /// Opens what was dropped on the window: the first line, a path or a `file:` URL. Core's link
@@ -1238,41 +1350,16 @@ impl Workspace {
         self.labels = tab_labels(&paths);
     }
 
-    /// Reads a lazily restored tab. A file that is gone gets a page saying so, as the original did.
+    /// Reads a lazily restored tab (on a worker in a window). A file that is gone gets a page
+    /// saying so, as the original did.
     fn load(&mut self, index: usize) {
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if tab.doc.is_some() {
+        if tab.doc.is_some() || tab.pending.is_some() {
             return;
         }
-        match read_stable(&tab.path) {
-            Ok(loaded) => {
-                let folder_open = self.session.folder.is_some();
-                let document =
-                    notes::parse_document(&self.notes, folder_open, &tab.path, &loaded.bytes);
-                // A tab restored from the session, or one whose document was dropped while it
-                // was idle: where the reader left the file is among the session's places.
-                let place = self.session.places.get(&tab.path);
-                if let Some(place) = place.and_then(ReadingPlace::from_setting) {
-                    tab.keep = Some(place.resolve(&document));
-                }
-                tab.missing = false;
-                tab.set_document(document, loaded.stamp);
-            }
-            Err(e) => {
-                let now = stamp(&tab.path);
-                let missing = now == FileStamp::Missing;
-                let why = if missing {
-                    strings::FILE_NOT_FOUND.to_string()
-                } else {
-                    e.to_string()
-                };
-                let text = format!("# {}\n\n{why}\n", file_name(&tab.path));
-                tab.missing = missing;
-                tab.set_document(parse_bytes(text.as_bytes()), now);
-            }
-        }
+        self.start_load(index, load::Kind::Load);
     }
 
     /// Unloads the documents of tabs left more than `idle` ago (PLAN: model dropped after 60 s), so
@@ -1284,7 +1371,8 @@ impl Workspace {
             let stale = tab
                 .left_at
                 .is_some_and(|t| now.saturating_duration_since(t) >= idle);
-            if Some(i) != self.active && stale && tab.doc.is_some() && !tab.missing && !tab.live {
+            let idle = tab.doc.is_some() && tab.pending.is_none() && !tab.missing && !tab.live;
+            if Some(i) != self.active && stale && idle {
                 tab.doc = None;
                 tab.view = None;
                 tab.details.clear();
@@ -1353,6 +1441,11 @@ impl Workspace {
         let mut changed = false;
         for index in 0..self.tabs.len() {
             let tab = &mut self.tabs[index];
+            // Being read: the file is looked at again when that read arrives.
+            if let Some(pending) = tab.pending.as_mut() {
+                pending.mark_stale();
+                continue;
+            }
             if tab.doc.is_none() {
                 continue;
             }
@@ -1400,43 +1493,50 @@ impl Workspace {
             return false;
         }
         if tab.doc.is_none() {
-            self.load(index);
+            // F5 on a tab whose first read is still under way reads the file again, for the
+            // same purpose: the read under way may be held by a file that is not coming.
+            match tab.pending.as_ref().map(load::Pending::kind) {
+                Some(kind) if manual => {
+                    self.start_load(index, kind);
+                }
+                _ => self.load(index),
+            }
             self.dirty = true;
             return true;
         }
-        let loaded = match read_stable(&tab.path) {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                let text = if stamp(&tab.path) == FileStamp::Missing {
-                    tab.stamp = FileStamp::Missing;
-                    tab.missing = true;
-                    strings::FILE_DELETED.to_string()
-                } else {
-                    format!("{}: {e}", tab.path.display())
-                };
-                if manual || self.active == Some(index) {
-                    self.message(&text);
-                }
-                self.dirty = true;
-                return false;
-            }
-        };
-        // Whatever ends a live state reads the file; nothing else does.
-        self.install(index, &loaded.bytes, loaded.stamp, manual, false);
-        true
+        // Whatever ends a live state reads the file; nothing else does. In a window the read is
+        // on a worker, and a newer reload replaces one under way.
+        self.start_load(index, load::Kind::Reload { manual })
     }
 
     /// Makes `bytes` the text of tab `index`, keeping the reader's place as a reload does. `stamp`
     /// is what the file looked like; `live` is text from the editor, which says nothing aloud.
     fn install(&mut self, index: usize, bytes: &[u8], stamp: FileStamp, manual: bool, live: bool) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let folder_open = self.session.folder.is_some();
+        let document = notes::parse_document(&self.notes, folder_open, &tab.path, bytes);
+        self.install_document(index, document, bytes, stamp, manual, live);
+    }
+
+    /// [`install`](Self::install) of a document already parsed from `bytes` (on the load
+    /// worker).
+    fn install_document(
+        &mut self,
+        index: usize,
+        document: Document,
+        bytes: &[u8],
+        stamp: FileStamp,
+        manual: bool,
+        live: bool,
+    ) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         let active = self.active == Some(index);
         let height = self.viewport.map_or(0.0, |v| v.height as f32);
         tab.drop_view(self.renderer.page_layout(), height);
-        let folder_open = self.session.folder.is_some();
-        let document = notes::parse_document(&self.notes, folder_open, &tab.path, bytes);
         let mut current = None;
         if let Some(old) = tab.doc.as_ref() {
             let remap = Remap::new(old, &document);
@@ -1507,8 +1607,13 @@ impl Workspace {
         let index = self
             .active
             .ok_or_else(|| strings::NOTHING_TO_PRESENT.to_string())?;
-        self.load(index);
-        let tab = &mut self.tabs[index];
+        // The slides are made from the text now: it is read in-line if it is still on its way.
+        // A file opened just now that cannot be read after all closes its tab.
+        let path = self.tabs[index].path.clone();
+        self.load_now(index);
+        let tab = (self.tabs.get_mut(index))
+            .filter(|t| t.path == path)
+            .ok_or_else(|| strings::NOTHING_TO_PRESENT.to_string())?;
         if tab.source.is_none() {
             let loaded = read_stable(&tab.path).map_err(|e| e.to_string())?;
             tab.source = Some(mdview::files::decode(&loaded.bytes).0.into_owned());
@@ -1544,8 +1649,9 @@ impl Workspace {
     // ---- live text from the editor -----------------------------------------------------------
 
     /// The editor sent the text of `path` as it has it now, unsaved changes included, and the
-    /// line the caret is on. Only an open tab whose file is loaded takes it: nothing is opened,
-    /// no tab is switched. The text waits for the next frame ([`apply_live`](Self::apply_live)),
+    /// line the caret is on. Only an open tab takes it, loaded or with its file still being
+    /// read (the text is newer than the file: that read is let go): nothing is opened, no tab
+    /// is switched. The text waits for the next frame ([`apply_live`](Self::apply_live)),
     /// and a newer one replaces it, so a burst costs one parse. False when no tab takes it.
     ///
     /// The tab then shows this text instead of the file's until it is told `live_text` is over
@@ -1556,11 +1662,21 @@ impl Workspace {
         let Some(tab) = self
             .tabs
             .iter_mut()
-            .find(|t| t.doc.is_some() && same_file(&t.path, &path))
+            .find(|t| (t.doc.is_some() || t.pending.is_some()) && same_file(&t.path, &path))
         else {
             return false;
         };
         tab.live_pending = Some((text, line));
+        // A first read under way would arrive older than this text: it is let go. An open's
+        // read is the one that counts the file as opened, so that is done here.
+        let opening = tab.doc.is_none() && tab.is_opening();
+        if tab.doc.is_none() {
+            tab.pending = None;
+        }
+        if opening {
+            let path = tab.path.clone();
+            self.count_open(&path);
+        }
         self.dirty = true;
         true
     }
@@ -1900,9 +2016,42 @@ impl Workspace {
     pub fn library_offered(&self) -> bool {
         self.library_offered
     }
-
     pub fn set_library_offered(&mut self, on: bool) {
         self.library_offered = on;
+    }
+
+    /// Tells the window when the workspace opens a tab or writes a file, so it can keep the
+    /// notes library's "last opened" and ages right. Only a write of the reader's yes reaches
+    /// it (a task box ticked); opens are all told.
+    ///
+    /// What happened before this call is told now, in its order: the files a launch opened
+    /// are open before the loop that takes the events exists.
+    pub fn set_note_events(&mut self, sink: impl Fn(NoteEvent) + Send + Sync + 'static) {
+        for event in std::mem::take(&mut self.note_events_waiting) {
+            sink(event);
+        }
+        self.note_events = Some(Arc::new(sink));
+    }
+
+    fn note_event(&mut self, event: NoteEvent) {
+        match self.note_events.as_ref() {
+            Some(sink) => sink(event),
+            // Nobody to tell yet. A run that never names a sink (a shot, a test) keeps a
+            // few and no more.
+            None if self.note_events_waiting.len() < NOTE_EVENTS_KEPT => {
+                self.note_events_waiting.push(event);
+            }
+            None => {}
+        }
+    }
+
+    /// The file at `path` is open in a tab, read: the library's log of opens writes it down
+    /// (the window keeps the times right), and Recent lists it — on macOS the Dock icon's
+    /// menu and Recent Items too.
+    pub(crate) fn count_open(&mut self, path: &Path) {
+        self.note_event(NoteEvent::Opened(path.to_path_buf()));
+        note_native_recent(path);
+        self.recents.add(path.to_path_buf());
     }
 
     /// Whether the reader already said yes to adding a file to the notes library.
@@ -1975,6 +2124,10 @@ impl Workspace {
         let path = tab.path.clone();
         let details = tab.details.clone();
         let outcome = tasks::toggle_in_file(&path, ordinal, &states);
+        // The library's times go with the file: the age at its row's end is what it is now.
+        if outcome.is_ok() {
+            self.note_event(NoteEvent::Saved(path.clone()));
+        }
         // Read the file again either way: after a failure it is the file that is right.
         self.reload_tab(index, false);
         if outcome.is_ok() {
@@ -2339,10 +2492,7 @@ impl Workspace {
             return;
         }
         for url in remote_urls(doc) {
-            self.renderer.set_remote(&url, RemoteState::Blocked);
-            if !self.held.contains(&url) {
-                self.held.push(url);
-            }
+            self.hold_remote(&url);
         }
     }
 
@@ -2470,12 +2620,16 @@ impl Workspace {
             return;
         }
         for url in asked {
-            self.renderer.set_remote(&url, RemoteState::Blocked);
-            if !self.held.contains(&url) {
-                self.held.push(url);
-            }
+            self.hold_remote(&url);
         }
         self.dirty = true;
+    }
+
+    fn hold_remote(&mut self, url: &str) {
+        self.dirty |= self.renderer.set_remote(url, RemoteState::Blocked);
+        if !self.held.iter().any(|held| held == url) {
+            self.held.push(url.to_owned());
+        }
     }
 
     /// Asks the fetcher for one URL and tells the page where it stands.
@@ -2501,8 +2655,19 @@ impl Workspace {
         let Some(fetcher) = &self.fetcher else {
             return;
         };
+        let fetched = fetcher.request(url);
+        // A download can finish for a different tab. Keep its bytes in the fetcher and
+        // leave any current tab that blocked this URL on its placeholder.
+        if !self.session.remote_images
+            && self.active_tab().is_some_and(|tab| {
+                !tab.remote.allowed && tab.doc.as_ref().is_some_and(|doc| names_image(doc, url))
+            })
+        {
+            self.hold_remote(url);
+            return;
+        }
         let scale = self.remote_scale.max(0.25);
-        let changed = match fetcher.request(url) {
+        let changed = match fetched {
             Fetched::Ready(bytes) => {
                 let svg = bytes.starts_with(b"<") || bytes.starts_with(b"\xEF\xBB\xBF<");
                 if svg && !self.remote_svgs.iter().any(|u| u == url) {
@@ -2688,6 +2853,11 @@ impl Workspace {
                     jump(Jump::Block(block), margin, &mut tab.scroll, &mut moved);
                 }
             }
+            Some(Reveal::Line(at)) => {
+                if let Some(target) = line_target(doc, at) {
+                    jump(target, margin, &mut tab.scroll, &mut moved);
+                }
+            }
             Some(Reveal::Range(from, to)) => {
                 let rects = self.renderer.selection_rects(doc, &view.options, from, to);
                 if !moved && let Some(top) = self.renderer.top() {
@@ -2748,6 +2918,7 @@ impl Workspace {
 
     /// Scrolls to `y` device px, clamped. True if the offset changed.
     pub fn scroll_to(&mut self, y: f32) -> bool {
+        self.cancel_picture_activation();
         let laid_out = self.ensure_layout();
         let max = self.max_scroll();
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
@@ -2844,6 +3015,7 @@ impl Workspace {
         tab.keep = None;
         tab.follow_end = false;
         tab.scroll = top.round();
+        self.cancel_picture_activation();
         self.dirty = true;
         self.adopt();
         true
@@ -2869,21 +3041,18 @@ impl Workspace {
     }
 
     fn jump_to_line(&mut self, at: SourcePlace, min_move: f32) -> bool {
-        let Some(doc) = self.active_document() else {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
             return false;
         };
-        let Some(block) = doc.block_at_line(at.line) else {
+        let Some(doc) = tab.doc.as_ref() else {
+            // Still being read: the page goes to the line when it is there.
+            if tab.pending.is_some() {
+                tab.reveal = Some(Reveal::Line(at));
+            }
             return false;
         };
-        // The text written at that line of the block, when it has any; a rule has none.
-        // The page's line that holds it is one the layout already has: nothing is laid
-        // out for this that a jump to the block's start would not lay out.
-        let text = doc.blocks[block as usize].text;
-        let target = if text.is_empty() {
-            Jump::Block(block)
-        } else {
-            let col = at.column.map_or(0, |c| c.saturating_sub(1));
-            Jump::Text(doc.text_at_line(at.line, col).unwrap_or(text.start))
+        let Some(target) = line_target(doc, at) else {
+            return false;
         };
         self.jump(target, min_move)
     }
@@ -2974,7 +3143,8 @@ impl Workspace {
                 || hit.footnote.is_some()
                 || hit.details.is_some()
                 || hit.task.is_some()
-                || hit.source.is_some_and(|s| s.kind == SourceKind::Diagram),
+                || hit.source.is_some_and(|s| s.kind == SourceKind::Diagram)
+                || hit.image.is_some(),
             text: hit.on_text,
             code: hit.code.map(|c| c.start),
             preview: self.preview_target(&hit),
@@ -3153,12 +3323,61 @@ impl Workspace {
     }
 
     /// The raster of a Mermaid diagram at the page's scale and theme, for the zoom view.
-    pub fn diagram_raster(
-        &mut self,
-        source: &str,
-    ) -> Option<std::rc::Rc<mdview_render::DecodedImage>> {
+    pub fn diagram_raster(&mut self, source: &str) -> Option<std::rc::Rc<DecodedImage>> {
         self.ensure_layout();
         self.renderer.diagram_raster(source)
+    }
+
+    /// The decoded pixels of the picture a [`Hit::image`] names, whole: full size, as the
+    /// file decoded, whatever box the page drew it in — what the zoom view shows when the
+    /// reader clicks a picture. `None` when the pixels are not to be had (a remote picture
+    /// gone, or one that has not arrived).
+    pub fn image_pixels(&mut self, id: u32) -> Option<std::rc::Rc<DecodedImage>> {
+        self.ensure_layout();
+        self.renderer.image_pixels(id)
+    }
+
+    /// The `n`-th (from 1) picture drawn on the showing page, found by walking it for the
+    /// hits that name one: what `--zoom-picture` opens. `None` when the page shows fewer
+    /// pictures than `n`.
+    pub fn nth_picture_hit(&mut self, n: usize) -> Option<ImageHit> {
+        let viewport = self.viewport.as_ref()?;
+        let (w, h) = (viewport.width, viewport.height);
+        const STEP_X: u32 = 4;
+        let mut previous: Vec<(ImageHit, u32, u32)> = Vec::new();
+        let mut row: Vec<(ImageHit, u32, u32)> = Vec::new();
+        let mut count = 0;
+        for y in (2..h).step_by(3) {
+            for x in (2..w).step_by(STEP_X as usize) {
+                let Some(image) = self.hit(x as f32, y as f32).and_then(|hit| hit.image) else {
+                    continue;
+                };
+                if let Some((last, _, end)) = row.last_mut()
+                    && *last == image
+                    && *end + STEP_X == x
+                {
+                    *end = x;
+                } else {
+                    row.push((image, x, x));
+                }
+            }
+            for &(image, start, end) in &row {
+                // The same store id can appear in more than one box. Overlap on the
+                // preceding scanline identifies a box we already counted.
+                if !previous
+                    .iter()
+                    .any(|&(prior, a, b)| prior == image && a <= end && start <= b)
+                {
+                    count += 1;
+                    if count == n {
+                        return Some(image);
+                    }
+                }
+            }
+            std::mem::swap(&mut row, &mut previous);
+            row.clear();
+        }
+        None
     }
 
     /// The destination of link `index` in the active document, as written; a wiki-link's
@@ -3179,28 +3398,42 @@ impl Workspace {
     /// word), 3 or more for a triple click (selects the paragraph or other innermost block).
     pub fn pointer_press(&mut self, x: f32, y: f32, clicks: u32) -> bool {
         self.press = None;
-        let Some(hit) = self.hit(x, y) else {
+        if !self.ensure_layout() {
+            return false;
+        }
+        let Some(index) = self.active else {
             return false;
         };
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+        let tab = &self.tabs[index];
+        let (Some(doc), Some(view)) = (tab.doc.as_ref(), tab.view.as_ref()) else {
             return false;
         };
-        let Some(doc) = tab.doc.as_ref() else {
+        let page_y = y + tab.scroll;
+        let multi = clicks > 1;
+        let pressed = if multi {
+            self.renderer
+                .selection_anchor_at(doc, &view.options, x, page_y, clicks)
+                .map(|anchor| (anchor, None))
+        } else {
+            self.renderer
+                .hit_test(doc, &view.options, x, page_y)
+                .map(|hit| ((hit.offset, hit.offset), Some(hit)))
+        };
+        // The hit can have measured a block and corrected the anchored page position.
+        self.adopt();
+        let Some((anchor, hit)) = pressed else {
             return false;
         };
-        let (anchor, multi) = match clicks {
-            0 | 1 => ((hit.offset, hit.offset), false),
-            2 => (mdview_core::select::word_range(doc, hit.offset), true),
-            _ => (mdview_core::select::block_range(doc, hit.offset), true),
-        };
-        tab.selection = Some(anchor);
+        self.tabs[index].selection = Some(anchor);
         self.press = Some(Press {
             anchor,
-            link: hit.link.filter(|_| !multi),
-            footnote: hit.footnote.filter(|_| !multi),
-            details: hit.details.filter(|_| !multi),
-            task: hit.task.filter(|_| !multi),
-            source: hit.source.filter(|_| !multi),
+            link: hit.and_then(|h| h.link),
+            footnote: hit.and_then(|h| h.footnote),
+            details: hit.and_then(|h| h.details),
+            task: hit.and_then(|h| h.task),
+            source: hit.and_then(|h| h.source),
+            image: hit.and_then(|h| h.image),
+            point: (x, y),
             moved: multi,
         });
         self.dirty = true;
@@ -3213,6 +3446,18 @@ impl Workspace {
         let Some(press) = self.press else {
             return false;
         };
+        let Some(viewport) = self.viewport else {
+            return false;
+        };
+        if press.image.is_some()
+            && let Some(held) = &mut self.press
+        {
+            let slop = viewport.scale * crate::app::CLICK_SLOP;
+            held.moved |= (x - press.point.0).abs() > slop || (y - press.point.1).abs() > slop;
+        }
+        // Clip the text hit to the page only after measuring the physical drag.
+        let x = x.clamp(0.0, viewport.width.saturating_sub(1) as f32);
+        let y = y.clamp(0.0, viewport.height.saturating_sub(1) as f32);
         let Some(hit) = self.hit(x, y) else {
             return false;
         };
@@ -3228,7 +3473,11 @@ impl Workspace {
             (a, b)
         };
         if let Some(press) = self.press.as_mut() {
-            press.moved |= hit.offset != a;
+            press.moved |= if press.image.is_some() {
+                hit.image != press.image || selection != press.anchor
+            } else {
+                hit.offset != a
+            };
         }
         if tab.selection != Some(selection) {
             tab.selection = Some(selection);
@@ -3237,14 +3486,26 @@ impl Workspace {
         true
     }
 
-    /// The button came up. A release where the press landed follows the link, footnote or
-    /// `<details>` under it, or clears the selection; after a drag the selection stays.
-    pub fn pointer_release(&mut self) -> Click {
+    /// The button came up at viewport point `x, y` in device pixels.
+    pub fn pointer_release(&mut self, x: f32, y: f32) -> Click {
         let Some(press) = self.press.take() else {
             return Click::Nothing;
         };
         if press.moved {
             return Click::Selected;
+        }
+        if let Some(image) = press.image {
+            let in_view = self
+                .viewport
+                .is_some_and(|v| x >= 0.0 && y >= 0.0 && x < v.width as f32 && y < v.height as f32);
+            if self.active_tab().and_then(|tab| tab.selection) != Some(press.anchor)
+                || !in_view
+                || self
+                    .hit(x, y)
+                    .is_none_or(|hit| hit.image != Some(image) || hit.link != press.link)
+            {
+                return Click::Selected;
+            }
         }
         if let Some(link) = press.link {
             self.clear_selection();
@@ -3275,12 +3536,24 @@ impl Workspace {
                 return Click::Diagram(text);
             }
         }
+        if let Some(image) = press.image {
+            self.clear_selection();
+            return Click::Picture(image);
+        }
         self.clear_selection();
         Click::Deselected
     }
 
+    /// Lets the current drag finish selecting text without activating its picture.
+    pub(crate) fn cancel_picture_activation(&mut self) {
+        if let Some(press) = &mut self.press
+            && press.image.is_some()
+        {
+            press.moved = true;
+        }
+    }
+
     /// Drops a press without acting on it (the pointer left the window, focus was lost).
-    #[allow(dead_code)] // Workspace API the shell does not call yet.
     pub fn pointer_cancel(&mut self) {
         self.press = None;
     }
@@ -3472,6 +3745,7 @@ impl Workspace {
             return false;
         };
         tab.selection = Some((0, len));
+        self.pointer_cancel();
         self.dirty = true;
         true
     }
@@ -3559,7 +3833,12 @@ impl Workspace {
     /// returns to where the reader was.
     pub fn open_search_result(&mut self, path: &Path, query: &str, line: u32) -> bool {
         let from = self.place();
-        if self.open(path).is_err() {
+        let Ok(index) = self.open(path) else {
+            return false;
+        };
+        // The find runs on the document: read it now.
+        self.load_now(index);
+        if self.active != Some(index) {
             return false;
         }
         self.find_set_at_line(query, line);
@@ -3763,6 +4042,19 @@ impl Workspace {
         self.dirty = true;
     }
 
+    /// [`update_finished`](Self::update_finished) for the guarded session's answer: a refusal
+    /// (another copy installing, an installer needed, the installation changed) is said in its
+    /// own words ([`updater::refusal`]); any other failure as before.
+    pub fn update_finished_guarded(&mut self, result: Result<(), updater::InstallError>) {
+        let refusal = result.as_ref().err().and_then(updater::refusal);
+        if let Some(text) =
+            (self.updates).finished(&updater::APP, result.map_err(|e| e.to_string()))
+        {
+            self.message(refusal.unwrap_or(&text));
+        }
+        self.dirty = true;
+    }
+
     /// Records what a restart would start, for the installation about to begin.
     pub fn update_set_relaunch(&mut self, target: Option<PathBuf>) {
         self.updates.set_relaunch(target);
@@ -3962,6 +4254,30 @@ impl Workspace {
         }
     }
 
+    /// [`confirm`](Self::confirm) with a tick: something was copied.
+    pub fn confirm_done(&mut self, text: &str) {
+        self.confirm(text);
+        if let Some(s) = self.status.as_mut() {
+            s.glyph = Some(mdshared_ui::glyph::CHECK);
+        }
+    }
+
+    /// [`set_status`](Self::set_status) with a warning sign: something could not be done.
+    pub fn warn(&mut self, text: &str) {
+        self.message(text);
+        if let Some(s) = self.status.as_mut() {
+            s.glyph = Some(mdshared_ui::glyph::WARN);
+        }
+    }
+
+    /// [`set_status`](Self::set_status) with a link that does `action`.
+    pub fn set_status_action(&mut self, text: &str, action: NoteAction) {
+        self.message(text);
+        if let Some(s) = self.status.as_mut() {
+            s.action = Some(action);
+        }
+    }
+
     pub fn clear_status(&mut self) {
         if self.status.take().is_some() {
             self.dirty = true;
@@ -3981,6 +4297,8 @@ impl Workspace {
             text: text.to_string(),
             at: Instant::now(),
             stack: false,
+            glyph: None,
+            action: None,
         });
         self.dirty = true;
     }
@@ -4195,6 +4513,21 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Where a jump to a line of the file `doc` was read from goes: the text written at that line
+/// of its block, when it has any (a rule has none). The page's line that holds it is one the
+/// layout already has: nothing is laid out for this that a jump to the block's start would not
+/// lay out.
+fn line_target(doc: &Document, at: SourcePlace) -> Option<Jump> {
+    let block = doc.block_at_line(at.line)?;
+    let text = doc.blocks[block as usize].text;
+    Some(if text.is_empty() {
+        Jump::Block(block)
+    } else {
+        let col = at.column.map_or(0, |c| c.saturating_sub(1));
+        Jump::Text(doc.text_at_line(at.line, col).unwrap_or(text.start))
+    })
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -4404,6 +4737,43 @@ mod tests {
     /// images. A tab that may not load never draws an image another tab loaded, and allowing it
     /// shows the image from the cache without a new request.
     #[test]
+    fn a_late_remote_download_stays_hidden_on_a_blocked_tab_until_allowed() {
+        let (url, requests) = image_server();
+        let dir = temp_dir("late-remote");
+        let text = format!("Heading\n\nA picture ![red]({url}) here.\n");
+        let allowed = write(&dir, "allowed.md", &text);
+        let blocked = write(&dir, "blocked.md", &text);
+        let mut ws = workspace();
+        ws.set_local_images(true);
+        let allowed_tab = ws.open(&allowed).unwrap();
+        assert!(!shows_red(&mut ws), "the first tab is still blocked");
+        ws.allow_remote(false);
+        assert!(
+            ws.fetcher.is_some(),
+            "allowing the first tab started the fetch"
+        );
+        let blocked_tab = ws.open(&blocked).unwrap();
+        assert!(!shows_red(&mut ws));
+        finish_downloads(&mut ws);
+        assert_eq!(ws.remote_blocked(), 1);
+        assert!(
+            !shows_red(&mut ws),
+            "the completion painted into the blocked tab"
+        );
+        assert!(
+            ws.nth_picture_hit(1).is_none(),
+            "the blocked picture can be zoomed"
+        );
+        ws.activate(allowed_tab);
+        assert!(shows_red(&mut ws));
+        ws.activate(blocked_tab);
+        assert!(!shows_red(&mut ws));
+        ws.allow_remote(false);
+        assert!(shows_red(&mut ws));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn the_remote_bar_and_the_page_agree() {
         let (url, hits) = image_server();
         let dir = temp_dir("remote-bar");
@@ -4482,7 +4852,7 @@ mod tests {
     fn click(ws: &mut Workspace, needle: &str) -> Click {
         let (x, y) = point_of(ws, needle);
         assert!(ws.pointer_press(x, y, 1));
-        ws.pointer_release()
+        ws.pointer_release(x, y)
     }
 
     #[test]
@@ -4703,7 +5073,7 @@ mod tests {
         assert!(!ws.scroll_by(100.0));
         assert!(ws.hit(10.0, 10.0).is_none());
         assert!(!ws.pointer_press(1.0, 1.0, 1));
-        assert_eq!(ws.pointer_release(), Click::Nothing);
+        assert_eq!(ws.pointer_release(1.0, 1.0), Click::Nothing);
         assert!(ws.selected_text().is_none());
         ws.find_set("x");
         assert_eq!(ws.find_counts().total, 0);
@@ -5587,6 +5957,45 @@ mod tests {
         _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Review of the release fixes: Back and Forward show a file, they do not open it. The
+    /// library's log is told of each open once, and of neither step; nor of an `open` of the
+    /// file already showing. Undone (`travel` through `open`, the showing tab counted), each
+    /// step told `Opened` again.
+    #[test]
+    fn back_and_forward_are_not_opens() {
+        let dir = temp_dir("travel-not-open");
+        let first = write(&dir, "a.md", "# A\n\nstart\n");
+        let second = write(&dir, "b.md", "# B\n\nneedle here\n");
+        let mut ws = workspace();
+        let (send, told) = std::sync::mpsc::channel();
+        ws.set_note_events(move |e| _ = send.send(e));
+        ws.open(&first).unwrap();
+        assert!(ws.open_search_result(&second, "needle", 3));
+        let opens: Vec<_> = told.try_iter().collect();
+        assert_eq!(
+            opens,
+            [
+                NoteEvent::Opened(first.clone()),
+                NoteEvent::Opened(second.clone())
+            ]
+        );
+        assert!(ws.go_back());
+        assert_eq!(ws.active(), Some(0));
+        assert!(ws.go_forward());
+        assert_eq!(ws.active(), Some(1));
+        assert_eq!(told.try_iter().count(), 0, "neither step is an open");
+        // The file already showing, asked for again (the editor does): not an open either.
+        assert_eq!(ws.open(&second), Ok(1));
+        assert_eq!(told.try_iter().count(), 0);
+        // Back to a file whose tab was closed reads it again and is still not an open.
+        assert!(ws.go_back());
+        assert!(ws.close(1));
+        assert!(ws.go_forward());
+        assert!(ws.active_tab().is_some_and(|t| t.path() == second));
+        assert_eq!(told.try_iter().count(), 0);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn find_counts_and_wraps() {
         let dir = temp_dir("find");
@@ -5682,19 +6091,19 @@ mod tests {
         let y = r.y + r.h / 2.0;
         assert!(ws.pointer_press(r.x + 1.0, y, 1));
         assert!(ws.pointer_drag(r.x + r.w - 1.0, y));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(r.x + r.w - 1.0, y), Click::Selected);
         assert_eq!(ws.selected_text().as_deref(), Some("bravo charlie"));
         assert_eq!(ws.selection_rects().len(), 1);
 
         // A plain click clears it.
         assert!(ws.pointer_press(r.x + 1.0, y, 1));
-        assert_eq!(ws.pointer_release(), Click::Deselected);
+        assert_eq!(ws.pointer_release(r.x + 1.0, y), Click::Deselected);
         assert!(!ws.has_selection());
 
         // A double click takes the word, a triple click the paragraph.
         let (x, y) = point_of(&mut ws, "charlie");
         assert!(ws.pointer_press(x, y, 2));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(x, y), Click::Selected);
         assert_eq!(ws.selected_text().as_deref(), Some("charlie"));
         assert!(ws.pointer_press(x, y, 3));
         assert_eq!(
@@ -5723,7 +6132,7 @@ mod tests {
         assert!(ws.selected_markdown().is_err());
         let (x, y) = point_of(&mut ws, "bravo");
         assert!(ws.pointer_press(x, y, 2));
-        assert_eq!(ws.pointer_release(), Click::Selected);
+        assert_eq!(ws.pointer_release(x, y), Click::Selected);
         assert_eq!(ws.selected_markdown().unwrap(), "alpha *bravo*\ncharlie");
         assert!(ws.select_all());
         assert_eq!(ws.selected_markdown().unwrap(), text.trim_end());
@@ -5797,6 +6206,45 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
         let boxes = tasks::document_boxes(ws.active_tab().unwrap().doc.as_ref().unwrap());
         assert_eq!(boxes.len(), 3);
+    }
+
+    /// The notes library keeps up with what the workspace writes: a ticked task box tells the
+    /// sink `set_note_events` named, with the file's path, and a refused tick tells nothing.
+    #[test]
+    fn a_ticked_task_box_tells_the_notes_library_the_file_was_written() {
+        let dir = temp_dir("note-saved");
+        let file = write(&dir, "todo.md", "# List\n\n- [ ] one\n");
+        let mut ws = workspace();
+        ws.set_edit_always(true);
+        // The open of the file itself is told first (an event of its own): the sink is set
+        // after it and is told of it then, so the channel holds the open, then the write.
+        ws.open(&file).unwrap();
+        assert!(ws.paint(800, 600, 1.0).is_some());
+        let block = (0..800)
+            .step_by(2)
+            .find_map(|x| {
+                (60..160)
+                    .step_by(2)
+                    .find_map(|y| ws.hit(x as f32, y as f32).and_then(|hit| hit.task))
+            })
+            .expect("a task box under some point");
+        let (send, told) = std::sync::mpsc::channel();
+        ws.set_note_events(move |e| _ = send.send(e));
+        assert_eq!(told.try_recv(), Ok(NoteEvent::Opened(file.clone())));
+        assert_eq!(ws.click_task(block), TaskClick::Toggled);
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(10)).unwrap(),
+            NoteEvent::Saved(file.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "# List\n\n- [x] one\n"
+        );
+        // A tick that writes nothing (the file changed behind the page) says nothing.
+        std::fs::write(&file, "- [ ] new\n- [ ] one\n").unwrap();
+        assert_eq!(ws.click_task(block), TaskClick::Failed);
+        assert!(told.recv_timeout(Duration::from_millis(100)).is_err());
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6221,12 +6669,225 @@ A line of text here.
         assert!(ws.hover(x, y).pointing);
         assert!(ws.pointer_press(x, y, 1));
         assert_eq!(
-            ws.pointer_release(),
+            ws.pointer_release(x, y),
             Click::Diagram("graph TD\n  A --> B".to_string())
         );
         // The page's own raster is there for the view, at twice the device scale.
         let raster = ws.diagram_raster("graph TD\n  A --> B").expect("drawn");
         assert!(raster.width > 0 && raster.height > 0);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finds the center from the painted pixels so a missing hit cannot hide the picture.
+    fn picture_center(ws: &mut Workspace, name: &str, markdown: &str) -> (f32, f32) {
+        let dir = temp_dir(name);
+        let mut picture = mdview_render::Bitmap::new(800, 200);
+        picture.clear([220, 30, 30]);
+        picture.write_png(&dir.join("picture.png")).unwrap();
+        ws.open(&write(&dir, "test.md", markdown)).unwrap();
+        let page = ws.paint(1000, 650, 1.25).unwrap();
+        let bitmap = &page.frame.bitmap;
+        let (mut left, mut right, mut top, mut bottom) = (bitmap.width, 0, bitmap.height, 0);
+        for (row, pixels) in bitmap
+            .pixels
+            .chunks_exact(bitmap.width as usize * 4)
+            .enumerate()
+        {
+            for (column, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                if *pixel == [30, 30, 220, 255] {
+                    left = left.min(column as u32);
+                    right = right.max(column as u32);
+                    top = top.min(row as u32);
+                    bottom = bottom.max(row as u32);
+                }
+            }
+        }
+        assert!(left < right && top < bottom, "the picture was painted");
+        (
+            page.x as f32 + (left + right) as f32 / 2.0,
+            (top + bottom) as f32 / 2.0,
+        )
+    }
+
+    #[test]
+    fn clicking_a_picture_alone_in_a_list_item_opens_it_whole() {
+        let mut ws = workspace();
+        let (x, y) = picture_center(&mut ws, "picture-only", "Intro\n\n- ![Shot](picture.png)\n");
+        assert!(
+            ws.pointer_press(x, y, 1),
+            "the painted picture accepts a press"
+        );
+        let Click::Picture(image) = ws.pointer_release(x, y) else {
+            panic!("the release opens the picture");
+        };
+        assert!(image.capped);
+        let pixels = ws.image_pixels(image.id).unwrap();
+        assert_eq!((pixels.width, pixels.height), (800, 200));
+    }
+
+    #[test]
+    fn clicking_a_linked_picture_follows_its_link() {
+        let mut ws = workspace();
+        let (x, y) = picture_center(
+            &mut ws,
+            "linked-picture",
+            "Before [![Shot](picture.png)](https://example.com/shot) after.\n",
+        );
+        assert!(ws.pointer_press(x, y, 1));
+        assert_eq!(
+            ws.pointer_release(x, y),
+            Click::Link(LinkOutcome::OpenUrl("https://example.com/shot".into()))
+        );
+    }
+
+    #[test]
+    fn a_picture_release_on_a_different_link_never_follows_the_pressed_link() {
+        let mut ws = workspace();
+        let (_, y) = picture_center(
+            &mut ws,
+            "same-picture-different-links",
+            concat!(
+                "Before ",
+                "[<img src=\"picture.png\" width=\"36\">](https://example.com/first)",
+                "[<img src=\"picture.png\" width=\"36\">](https://example.com/second)",
+                " after.\n",
+            ),
+        );
+        // Find adjacent painted pixels with the same raster but different links.
+        let x = (0..999)
+            .find(|&x| {
+                let (Some(left), Some(right)) = (ws.hit(x as f32, y), ws.hit((x + 1) as f32, y))
+                else {
+                    return false;
+                };
+                left.image.is_some()
+                    && left.image == right.image
+                    && left.link.is_some()
+                    && right.link.is_some()
+                    && left.link != right.link
+            })
+            .expect("two touching copies of the same picture with separate links")
+            as f32;
+        assert!(ws.pointer_press(x, y, 1));
+        assert_eq!(ws.pointer_release(x + 1.0, y), Click::Selected);
+    }
+
+    #[test]
+    fn multi_click_on_a_picture_only_block_leaves_the_next_block_unselected() {
+        let mut ws = workspace();
+        let (x, y) = picture_center(
+            &mut ws,
+            "picture-own-block",
+            "Intro\n\n- ![Shot](picture.png)\n\nNext paragraph.\n",
+        );
+        assert!(ws.hit(x, y).is_some_and(|hit| hit.image.is_some()));
+        for clicks in [2, 3] {
+            assert!(ws.pointer_press(x, y, clicks));
+            assert_eq!(ws.pointer_release(x, y), Click::Selected);
+            assert_eq!(ws.selected_text(), None, "click count {clicks}");
+        }
+    }
+
+    #[test]
+    fn the_picture_shot_counts_each_occurrence_once_in_reading_order() {
+        let dir = temp_dir("picture-occurrences");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets");
+        for name in ["first.png", "second.png"] {
+            std::fs::copy(fixtures.join("badge.png"), dir.join(name)).unwrap();
+        }
+        let path = write(
+            &dir,
+            "pictures.md",
+            "Here ![first](first.png) and ![second](second.png) on one line.\n\nAgain ![first again](first.png) below.\n",
+        );
+        let mut ws = workspace();
+        ws.open(&path).unwrap();
+        ws.paint(1000, 650, 1.0).unwrap();
+        let first = ws.nth_picture_hit(1).unwrap().id;
+        let second = ws.nth_picture_hit(2).unwrap().id;
+        assert_ne!(first, second);
+        assert_eq!(ws.nth_picture_hit(3).unwrap().id, first);
+        assert!(
+            ws.nth_picture_hit(4).is_none(),
+            "a picture was counted twice"
+        );
+    }
+
+    /// The cap limits the picture to the item's text width or 400 px. Clicking
+    /// still returns the full-size raster.
+    #[test]
+    fn a_picture_in_a_list_item_is_drawn_capped_and_a_click_gives_it_whole() {
+        let dir = temp_dir("list-picture");
+        let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/assets/wide.png");
+        std::fs::copy(&asset, dir.join("wide.png")).unwrap();
+        let path = write(
+            &dir,
+            "a.md",
+            "- A bullet with a screenshot under it:\n\n  ![The window, wide](wide.png)\n",
+        );
+        let mut ws = workspace();
+        ws.open(&path).unwrap();
+        ws.paint(800, 600, 1.0).unwrap();
+        let hit = ws
+            .nth_picture_hit(1)
+            .expect("the picture is drawn on the page");
+        assert!(hit.capped, "the cap drew it smaller than its file");
+
+        // A point on the picture, then its box by the hits that name it: walking out from
+        // the point ends where the box does, to the pixel.
+        let mut at = None;
+        'page: for y in (2..600).step_by(3) {
+            for x in (2..800).step_by(4) {
+                if ws.hit(x as f32, y as f32).and_then(|h| h.image).is_some() {
+                    at = Some((x as f32, y as f32));
+                    break 'page;
+                }
+            }
+        }
+        let (px, py) = at.expect("the picture is under some point");
+        let walk = |ws: &mut Workspace, from: (f32, f32), dx: f32, dy: f32| -> f32 {
+            let mut at = from;
+            while ws.hit(at.0 + dx, at.1 + dy).and_then(|h| h.image).is_some() {
+                at = (at.0 + dx, at.1 + dy);
+            }
+            if dx < 0.0 {
+                at.0
+            } else if dx > 0.0 {
+                at.0 + 1.0
+            } else if dy < 0.0 {
+                at.1
+            } else {
+                at.1 + 1.0
+            }
+        };
+        let left = walk(&mut ws, (px, py), -1.0, 0.0);
+        let right = walk(&mut ws, (px, py), 1.0, 0.0);
+        let w = right - left;
+        assert!(
+            (398.0..=402.0).contains(&w),
+            "the cap is 400 logical px at scale 1, the box is {w} px"
+        );
+        let top = walk(&mut ws, (px, py), 0.0, -1.0);
+        let bottom = walk(&mut ws, (px, py), 0.0, 1.0);
+        let h = bottom - top;
+        assert!(
+            (222.0..=228.0).contains(&h),
+            "1600x900 keeps its shape (225 at 400 wide), the box is {h} px"
+        );
+
+        // The pointer says it opens, and a click hands the picture over; the pixels are
+        // the file's, whole.
+        let (cx, cy) = (left + w / 2.0, top + h / 2.0);
+        let on = ws.hit(cx, cy).and_then(|h| h.image).expect("on the box");
+        assert_eq!(on.id, hit.id);
+        assert!(ws.hover(cx, cy).pointing);
+        assert!(ws.pointer_press(cx, cy, 1));
+        let Click::Picture(clicked) = ws.pointer_release(cx, cy) else {
+            panic!("a click on the picture names it");
+        };
+        assert_eq!(clicked.id, hit.id);
+        let whole = ws.image_pixels(clicked.id).expect("the file's pixels");
+        assert_eq!((whole.width, whole.height), (1600, 900));
         _ = std::fs::remove_dir_all(&dir);
     }
 

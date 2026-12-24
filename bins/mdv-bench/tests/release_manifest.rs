@@ -29,6 +29,9 @@ fn the_release_scripts_write_a_manifest_this_build_reads() {
         let text = String::from_utf8(bytes.clone()).expect("the manifest is UTF-8");
         let keys: HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once(": ")).collect();
         let version = keys["version"];
+        if let Err(key) = keys_older_copies_read(&text) {
+            panic!("{name}: `{key}` is a key mdview 1.3.0 and older refuse (docs/UPDATE.md)");
+        }
         let older = Version::parse("0.0.1").unwrap();
         let offer = shared::offer(&APP, &bytes, &older).expect("the manifest parses");
         match keys.get(format!("{current}.asset").as_str()) {
@@ -84,4 +87,61 @@ fn the_release_scripts_write_a_manifest_this_build_reads() {
             assert!(ok, "{name}: {file} matches the hash the manifest lists");
         }
     }
+}
+
+/// Every key of a manifest that mdview 1.3.0 and older (toolkit `7613c96` and before) accept, or
+/// the first one they refuse. Their reader rejects the whole manifest at a key it does not know,
+/// so a key that the toolkit's newer reader takes (`P.size`, since toolkit `cbd6dae9`, or the
+/// format-2 extras) would stop every such copy from updating. The keys are those of that
+/// reader's grammar for the platforms mdview's manifests list; lines starting with `#` and blank
+/// lines are skipped, as it skips them.
+fn keys_older_copies_read(text: &str) -> Result<(), String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let key = line.split_once(':').map_or(line, |(k, _)| k.trim());
+        let known = match key.split_once('.') {
+            None => matches!(key, "manifest" | "version" | "notes"),
+            Some((platform, field)) => {
+                matches!(
+                    platform,
+                    "windows-x86_64" | "linux-x86_64" | "macos-aarch64" | "macos-x86_64"
+                ) && matches!(
+                    field,
+                    "asset" | "url" | "sha256" | "engine.url" | "engine.sha256"
+                )
+            }
+        };
+        if !known {
+            return Err(key.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The check above, on the manifest `packaging/write-manifest.sh` writes (its shape for both
+/// platforms) and on the same with a size line, which 1.3.0 would refuse whole.
+#[test]
+fn a_size_key_is_caught_before_a_release_ships_it() {
+    let h = "0".repeat(64);
+    let base = "https://github.com/Kaan88/markdown-viewer-rs/releases/download/v1.4.0";
+    let written = format!(
+        "manifest: 1\nversion: 1.4.0\nnotes: One line.\n\
+         windows-x86_64.asset: mdview.exe\nwindows-x86_64.url: {base}/mdview.exe\n\
+         windows-x86_64.sha256: {h}\nwindows-x86_64.engine.url: {base}/mdview-engine.exe\n\
+         windows-x86_64.engine.sha256: {h}\n\
+         linux-x86_64.asset: mdview-1.4.0-linux-x86_64.AppImage\n\
+         linux-x86_64.url: {base}/mdview-1.4.0-linux-x86_64.AppImage\nlinux-x86_64.sha256: {h}\n"
+    );
+    assert_eq!(keys_older_copies_read(&written), Ok(()));
+    let older = mdshared_app::update::Version::parse("1.3.0").unwrap();
+    let offer = mdshared_app::updater::offer(&update_app::APP, written.as_bytes(), &older);
+    assert!(offer.is_ok(), "and this build reads it too");
+    let sized = format!("{written}windows-x86_64.size: 11026944\n");
+    assert_eq!(
+        keys_older_copies_read(&sized),
+        Err("windows-x86_64.size".to_string())
+    );
 }
